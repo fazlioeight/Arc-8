@@ -1,0 +1,41 @@
+name: Deploy dev (Docker)
+
+on:
+  push:
+    branches: [dev]          # any push/merge to branch "dev" triggers this
+  workflow_dispatch:         # lets you also run it manually from the Actions tab
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: self-hosted     # your runner. Add labels here if needed, e.g. [self-hosted, linux]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build images
+        run: docker compose -p arc8-dev -f docker-compose.dev.yml build
+
+      - name: Start / update containers
+        run: docker compose -p arc8-dev -f docker-compose.dev.yml up -d --remove-orphans
+
+      - name: Wait for backend to be healthy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8989/health/live >/dev/null 2>&1; then
+              echo "Backend is up"; exit 0
+            fi
+            echo "waiting... ($i)"; sleep 5
+          done
+          docker compose -p arc8-dev -f docker-compose.dev.yml logs --tail=100 backend
+          exit 1
+
+      - name: Show running containers
+        run: docker compose -p arc8-dev -f docker-compose.dev.yml ps
+
+      - name: Clean old images
+        if: always()
+        run: docker image prune -f
