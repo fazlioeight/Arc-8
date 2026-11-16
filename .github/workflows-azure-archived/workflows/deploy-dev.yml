@@ -2,7 +2,7 @@ name: Deploy dev (Docker)
 
 on:
   push:
-    branches: [dev]          # any push/merge to branch "dev" triggers this
+    branches: [development]          # any push/merge to branch "dev" triggers this
   workflow_dispatch:         # lets you also run it manually from the Actions tab
 
 concurrency:
@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: self-hosted     # your runner. Add labels here if needed, e.g. [self-hosted, linux]
+    runs-on: [self-hosted, Linux, X64, arc8-deployer]     # your runner. Add labels here if needed, e.g. [self-hosted, linux]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
