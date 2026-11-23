@@ -1,0 +1,31 @@
+# eksctl create cluster -f infra/aws/eks/cluster.yaml     (~15 min)
+# Everything runs on Fargate: no EC2 nodes at all.
+# Check the current supported Kubernetes version first (older ones go into $0.60/hr extended support):
+#   aws eks describe-cluster-versions --query 'clusterVersions[?status==`STANDARD_SUPPORT`].clusterVersion'
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: arc8
+  region: us-east-2
+  version: "1.36"
+vpc:
+  id: vpc-xxxxxxxx
+  subnets:
+    private:
+      us-east-2a: { id: subnet-ccc }
+      us-east-2b: { id: subnet-ddd }
+    public:
+      us-east-2a: { id: subnet-aaa }
+      us-east-2b: { id: subnet-bbb }
+iam:
+  withOIDC: true
+fargateProfiles:
+  - name: kube-system          # CoreDNS + AWS Load Balancer Controller must also run on Fargate
+    selectors:
+      - namespace: kube-system
+  - name: arc8
+    selectors:
+      - namespace: arc8
+cloudWatch:
+  clusterLogging:
+    enableTypes: ["api", "audit", "authenticator"]
