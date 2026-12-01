@@ -142,18 +142,29 @@ export default function PortalSidebar({ collapsed = false, onToggle }) {
   const currentPath = location.pathname;
   const currentHash = location.hash;
 
-  const [expandedMenuKeys, setExpandedMenuKeys] = useState({
-    [ROUTES.MEMBER360_LAB.PLAN_PERFORMANCE]: true,
-    [ROUTES.SETTINGS]: false,
+  const [expandedMenuKeys, setExpandedMenuKeys] = useState(() => {
+    if (
+      currentPath === ROUTES.MEMBER360_LAB.PLAN_PERFORMANCE ||
+      currentPath.startsWith(`${ROUTES.MEMBER360_LAB.PLAN_PERFORMANCE}/`)
+    ) {
+      return { [ROUTES.MEMBER360_LAB.PLAN_PERFORMANCE]: true };
+    }
+    if (
+      currentPath === ROUTES.CODING.WORKLIST ||
+      currentPath.startsWith(`${ROUTES.CODING.WORKLIST}/`)
+    ) {
+      return { [ROUTES.CODING.WORKLIST]: true };
+    }
+    if (currentPath === ROUTES.SETTINGS && currentHash !== '#privileges') {
+      return { [ROUTES.SETTINGS]: true };
+    }
+    return {};
   });
 
   const toggleExpand = (href, e) => {
     e.preventDefault();
     e.stopPropagation();
-    setExpandedMenuKeys((prev) => ({
-      ...prev,
-      [href]: !prev[href],
-    }));
+    setExpandedMenuKeys((prev) => (prev[href] ? {} : { [href]: true }));
   };
 
   /* ─── Hover Flyout Menu for Collapsed Mode ─────────────────────── */
@@ -217,6 +228,9 @@ export default function PortalSidebar({ collapsed = false, onToggle }) {
       const [pathPart, hashPart] = href.split('#');
       return currentPath === pathPart && currentHash === `#${hashPart}`;
     }
+    if (href === ROUTES.SETTINGS && currentHash === '#privileges') {
+      return false;
+    }
     if (matchExact) return currentPath === href;
     return currentPath === href || currentPath.startsWith(`${href}/`);
   };
@@ -233,7 +247,7 @@ export default function PortalSidebar({ collapsed = false, onToggle }) {
       const [pathPart, hashPart] = href.split('#');
       return currentPath === pathPart && currentHash === `#${hashPart}`;
     }
-    if (exact) return currentPath === href;
+    if (exact) return currentPath === href && !currentHash;
     return currentPath === href || currentPath.startsWith(`${href}/`);
   };
 
@@ -370,6 +384,23 @@ export default function PortalSidebar({ collapsed = false, onToggle }) {
     }))
     .filter((g) => g.items.length > 0);
 
+  // Keep only the submenu of the currently focused/active page expanded across all menu links
+  const activeMenuWithSubsHref = (() => {
+    for (const group of filteredNavGroups) {
+      for (const item of group.items) {
+        if (!item.subItems || item.subItems.length === 0) continue;
+        if (isActive(item.href, item.exact) || item.subItems.some((sub) => isSubActive(sub.href, sub.exact))) {
+          return item.href;
+        }
+      }
+    }
+    return null;
+  })();
+
+  useEffect(() => {
+    setExpandedMenuKeys(activeMenuWithSubsHref ? { [activeMenuWithSubsHref]: true } : {});
+  }, [activeMenuWithSubsHref, currentPath, currentHash, location.search]);
+
   const matchedPersona =
     DEMO_PERSONAS.find((p) => p.email?.toLowerCase() === (user?.email || '').toLowerCase()) ||
     DEMO_PERSONAS.find((p) => p.role === currentRole);
@@ -491,6 +522,7 @@ export default function PortalSidebar({ collapsed = false, onToggle }) {
                       )}
                       <Link
                         to={item.href}
+                        onClick={() => setExpandedMenuKeys(hasSubs ? { [item.href]: true } : {})}
                         className="flex items-center gap-3 flex-1 min-w-0"
                       >
                         <span
