@@ -102,12 +102,18 @@ const normalizeState = (raw) => {
     };
   }
 
+  const primaryRole = raw.role || 'user';
+  const roles = Array.isArray(raw.roles) && raw.roles.length
+    ? Array.from(new Set([primaryRole, ...raw.roles.filter(Boolean)]))
+    : [primaryRole];
+
   return {
     email: raw.email,
     token: raw.token,
     refreshToken,
     expiresAt,
-    role: raw.role || 'user',
+    role: primaryRole,
+    roles,
     tenant: tenantKey,
     tenantInfo,
     availableTenants,
@@ -690,6 +696,9 @@ export const AuthProvider = ({ children }) => {
   const effectiveTenant = authState?.impersonation?.tenant || authState?.tenant;
   const effectiveTenantInfo = authState?.impersonation?.tenantInfo || authState?.tenantInfo;
   const effectiveRole = authState?.impersonation?.role || authState?.role;
+  const effectiveRoles = authState?.impersonation?.role
+    ? [authState.impersonation.role]
+    : (Array.isArray(authState?.roles) && authState.roles.length ? authState.roles : [effectiveRole || 'user']);
   const effectiveEmail = authState?.impersonation?.email || authState?.email;
 
   const contextValue = useMemo(() => ({
@@ -700,9 +709,8 @@ export const AuthProvider = ({ children }) => {
           tenant: effectiveTenant,
           tenantInfo: effectiveTenantInfo,
           role: effectiveRole,
+          roles: effectiveRoles,
           applications: effectiveApplications,
-    availableApplications: effectiveAvailableApplications,
-    purchasedApplications: effectivePurchasedApplications,
           availableApplications: effectiveAvailableApplications,
           purchasedApplications: effectivePurchasedApplications,
         }
@@ -712,6 +720,7 @@ export const AuthProvider = ({ children }) => {
     tenant: effectiveTenant,
     tenantInfo: effectiveTenantInfo,
     role: effectiveRole,
+    roles: effectiveRoles,
     applications: effectiveApplications,
     availableApplications: effectiveAvailableApplications,
     purchasedApplications: effectivePurchasedApplications,

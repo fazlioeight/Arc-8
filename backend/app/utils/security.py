@@ -62,6 +62,16 @@ class AuthenticatedUser:
     # True when the session was established with MFA (carried in the access
     # token's ``mfa`` claim). Gated by require_mfa for PHI routes.
     mfa_authenticated: bool = False
+    # All roles assigned to the user via the `user_roles` table (includes `role`).
+    roles: list[str] | None = None
+
+    @property
+    def effective_roles(self) -> list[str]:
+        seen: list[str] = []
+        for r in [self.role, *(self.roles or [])]:
+            if r and r not in seen:
+                seen.append(r)
+        return seen or ["user"]
 
 
 _BASE_TENANT_APPS = {"portal", "admin_console", "settings", "chat"}
@@ -252,6 +262,21 @@ async def get_current_user(
     raw_permissions = dict(user.app_permissions or {})
     app_permissions = filter_application_permissions(raw_permissions, tenant)
 
+    assigned_roles: list[str] = []
+    if user.role:
+        assigned_roles.append(user.role)
+    loaded_user_roles = user.__dict__.get("user_roles") or []
+    for assignment in loaded_user_roles:
+        loaded_role = assignment.__dict__.get("role") if hasattr(assignment, "__dict__") else None
+        if loaded_role and getattr(loaded_role, "name", None):
+            if loaded_role.name not in assigned_roles:
+                assigned_roles.append(loaded_role.name)
+    for token_role in (payload.get("roles") or []):
+        if isinstance(token_role, str) and token_role not in assigned_roles:
+            assigned_roles.append(token_role)
+    if role and role not in assigned_roles:
+        assigned_roles.insert(0, role)
+
     request.state.user_email = user.email
     return AuthenticatedUser(
         id=user.id,
@@ -262,6 +287,7 @@ async def get_current_user(
         scopes=scopes if isinstance(scopes, list) else [str(scopes)],
         app_permissions=app_permissions,
         mfa_authenticated=bool(payload.get("mfa", False)),
+        roles=assigned_roles or [role],
     )
 
 
@@ -353,7 +379,8 @@ async def get_current_staff(
 async def require_admin(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> AuthenticatedUser:
-    if (current_user.role or "").strip().lower() not in {"admin", "platform_admin", "business_admin"}:
+    effective = {(r or "").strip().lower() for r in current_user.effective_roles}
+    if not (effective & {"admin", "platform_admin", "business_admin"}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
     return current_user
 
@@ -361,7 +388,8 @@ async def require_admin(
 async def require_platform_admin(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> AuthenticatedUser:
-    if current_user.role != "platform_admin":
+    effective = {(r or "").strip().lower() for r in current_user.effective_roles}
+    if "platform_admin" not in effective:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Platform admin privileges required")
     return current_user
 

@@ -37,6 +37,7 @@ class ApplicationDefinition(BaseModel):
 class AdminUserBase(BaseModel):
     email: NormalizedEmail
     role: UserRole
+    roles: list[UserRole] = Field(default_factory=list)
     is_active: bool
     applications: Dict[str, PortalAccessLevel]
 
@@ -50,6 +51,7 @@ class AdminUserCreate(BaseModel):
     email: NormalizedEmail
     password: str = Field(min_length=8)
     role: UserRole = "user"
+    roles: Optional[list[UserRole]] = None
     is_active: bool = True
     applications: Dict[str, PortalAccessLevel] = Field(default_factory=dict)
 
@@ -57,8 +59,30 @@ class AdminUserCreate(BaseModel):
 class AdminUserUpdate(BaseModel):
     password: Optional[str] = Field(default=None, min_length=8)
     role: Optional[UserRole] = None
+    roles: Optional[list[UserRole]] = None
     is_active: Optional[bool] = None
     applications: Optional[Dict[str, PortalAccessLevel]] = None
+
+
+class RbacPermissionItem(BaseModel):
+    id: int
+    code: str
+    module: str
+    description: Optional[str] = None
+
+
+class RbacRoleItem(BaseModel):
+    id: int
+    name: str
+    display_name: str
+    description: Optional[str] = None
+    is_system: bool = True
+    permissions: list[str] = Field(default_factory=list)
+
+
+class RbacCatalogResponse(BaseModel):
+    roles: list[RbacRoleItem]
+    permissions: list[RbacPermissionItem]
 
 
 class AdminUserListResponse(BaseModel):

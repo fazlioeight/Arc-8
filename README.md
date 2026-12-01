@@ -125,8 +125,8 @@ Arc8-platform/
 ## Architecture Overview
 
 **Control plane (FastAPI + async SQLAlchemy)**
-- Manages tenants, users, feature flags, billing plans, applications, and audit events.
-- Issues JWTs with tenant scoping, enforces tenant context per request, and exposes provisioning helpers via `app/services/provisioning.py`.
+- Manages tenants, users, normalized multi-role RBAC (`roles`, `permissions`, `role_permissions`, `user_roles`; see [docs/RBAC_ARCHITECTURE.md](docs/RBAC_ARCHITECTURE.md)), feature flags, billing plans, applications, and audit events.
+- Issues JWTs with tenant scoping and multi-role `roles[]` claims, enforces tenant context per request, and exposes provisioning helpers via `app/services/provisioning.py`.
 - Uses `TenantMiddleware` and header/subdomain resolution to guarantee tenant awareness for every request.
 
 **Tenant data plane**
@@ -246,11 +246,13 @@ Arc8-platform/
 ## Key API Surface
 > All routes require an authenticated user and tenant context unless noted.
 
-**Authentication & tenancy**
-- `POST /api/login` - issues JWT + tenant-scoped application permissions (supports dummy login in development).
+**Authentication, RBAC & tenancy**
+- `POST /api/login` - issues JWT (`role` + multi-role `roles[]` claims) + tenant-scoped application permissions (supports dummy login in development).
 - `GET /api/auth/azure/config` - returns runtime Entra ID login configuration for the React login page.
 - `POST /api/auth/azure/exchange` - exchanges an Entra authorization-code callback for a Arc8 JWT after matching the Azure email to an active tenant user.
-- `GET /api/tenant/self` - returns tenant metadata, purchased applications, feature flags, and the authenticated user's permissions.
+- `GET /api/tenant/self` - returns tenant metadata, purchased applications, feature flags, and the authenticated user's primary role, multi-role `roles[]`, and application permissions.
+- `GET /api/admin/roles` - returns the normalized database-backed RBAC catalog (`roles`, `permissions`, and `role_permissions` mappings).
+- `GET/POST/PATCH /api/admin/users` - tenant user administration with multi-role `roles[]` assignment (`user_roles`) and primary-role sync (`users.role`). See [docs/RBAC_ARCHITECTURE.md](docs/RBAC_ARCHITECTURE.md) for full details.
 
 **Analytics & operational dashboards**
 - `GET /api/analytics/summary` - aggregated clinical + financial metrics for tenant dashboards.

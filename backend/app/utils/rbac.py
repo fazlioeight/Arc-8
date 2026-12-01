@@ -35,7 +35,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..db.session import get_control_session
 from ..db.tenant_manager import TenantContext
 from ..dependencies.tenant import get_tenant_context
-from ..models.tables import PortalSavedItem, PortalTodo, UserPreference
+from ..models.tables import (
+    PortalSavedItem,
+    PortalTodo,
+    RbacPermission,
+    RbacRole,
+    RolePermission,
+    User,
+    UserPreference,
+    UserRoleAssignment,
+)
 from .security import AuthenticatedUser, get_current_user
 
 # A single generic string for every authz failure so the response body can
@@ -166,8 +175,14 @@ ROLE_CAPABILITIES: Dict[str, frozenset[str]] = {
 }
 
 
+def _normalized_user_roles(user: AuthenticatedUser) -> set[str]:
+    """Return all normalized roles held by ``user`` (supports multi-role assignments)."""
+    raw_roles = getattr(user, "effective_roles", None) or [user.role]
+    return {normalize_role(r) for r in raw_roles if r}
+
+
 def require_role(*allowed: str) -> Callable[..., Any]:
-    """Dependency factory: allow only the listed roles (platform_admin always).
+    """Dependency factory: allow if ANY of the user's assigned roles is in ``allowed`` (platform_admin always).
 
     ``allowed`` accepts :class:`Role` members, their string values, or
     aliases (case-insensitive). Returns the authenticated user so routes can
@@ -180,10 +195,10 @@ def require_role(*allowed: str) -> Callable[..., Any]:
     async def _dependency(
         current_user: AuthenticatedUser = Depends(get_current_user),
     ) -> AuthenticatedUser:
-        role = normalize_role(current_user.role)
-        if role in SUPERUSER_ROLES:
+        user_roles = _normalized_user_roles(current_user)
+        if user_roles & SUPERUSER_ROLES:
             return current_user
-        if role not in allowed_values:
+        if not (user_roles & allowed_values):
             raise _forbidden()
         return current_user
 
@@ -193,17 +208,19 @@ def require_role(*allowed: str) -> Callable[..., Any]:
 def require_permission(permission: str) -> Callable[..., Any]:
     """Deny-by-default capability dependency.
 
-    Evaluates whether the user's role grants the requested permission.
+    Evaluates whether ANY of the user's assigned roles grants the requested permission.
     Any unlisted permission or unmapped role is denied immediately with 403.
     """
     async def _dependency(
         current_user: AuthenticatedUser = Depends(get_current_user),
     ) -> AuthenticatedUser:
-        role = normalize_role(current_user.role)
-        if role in SUPERUSER_ROLES:
+        user_roles = _normalized_user_roles(current_user)
+        if user_roles & SUPERUSER_ROLES:
             return current_user
-        role_caps = ROLE_CAPABILITIES.get(role, frozenset())
-        if permission not in role_caps:
+        granted_caps: set[str] = set()
+        for r in user_roles:
+            granted_caps.update(ROLE_CAPABILITIES.get(r, frozenset()))
+        if permission not in granted_caps:
             raise _forbidden()
         return current_user
 
@@ -211,12 +228,12 @@ def require_permission(permission: str) -> Callable[..., Any]:
 
 
 def require_mutation_allowed() -> Callable[..., Any]:
-    """Deny-by-default write check: blocks Compliance Auditor or read-only users."""
+    """Deny-by-default write check: blocks users whose ONLY roles are read-only (Compliance Auditor)."""
     async def _dependency(
         current_user: AuthenticatedUser = Depends(get_current_user),
     ) -> AuthenticatedUser:
-        role = normalize_role(current_user.role)
-        if role == Role.COMPLIANCE_AUDITOR.value:
+        user_roles = _normalized_user_roles(current_user)
+        if user_roles == {Role.COMPLIANCE_AUDITOR.value}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Compliance Auditor role has read-only privileges",
@@ -227,17 +244,17 @@ def require_mutation_allowed() -> Callable[..., Any]:
 
 
 def require_clinical_authoring_allowed() -> Callable[..., Any]:
-    """Deny-by-default clinical write check: blocks Business Admin and Compliance Auditor."""
+    """Deny-by-default clinical write check: blocks users who only hold non-clinical roles."""
     async def _dependency(
         current_user: AuthenticatedUser = Depends(get_current_user),
     ) -> AuthenticatedUser:
-        role = normalize_role(current_user.role)
-        if role == Role.COMPLIANCE_AUDITOR.value:
+        user_roles = _normalized_user_roles(current_user)
+        if user_roles == {Role.COMPLIANCE_AUDITOR.value}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Compliance Auditor role has read-only privileges",
             )
-        if role == Role.BUSINESS_ADMIN.value:
+        if user_roles <= {Role.BUSINESS_ADMIN.value, Role.COMPLIANCE_AUDITOR.value}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Business Administrator role cannot author clinical records",
@@ -342,8 +359,8 @@ async def authorize_access(
         raise _forbidden()
 
     if resolved.owner_column:
-        role = (user.role or "").strip().lower()
-        if role not in resolved.privileged_roles:
+        user_roles = {(r or "").strip().lower() for r in getattr(user, "effective_roles", [user.role])}
+        if not (user_roles & set(resolved.privileged_roles)):
             expected = resolved.owner_value(user)
             actual = getattr(resource, resolved.owner_column, None)
             if expected is None or actual != expected:
@@ -380,3 +397,174 @@ def require_ownership(
         )
 
     return _dependency
+
+
+# ---------------------------------------------------------------------------
+# Database-backed RBAC catalog seeding & multi-role assignment helpers
+# ---------------------------------------------------------------------------
+
+ROLE_METADATA: Dict[str, tuple[str, str]] = {
+    Role.PLATFORM_ADMIN.value: ("Platform Administrator", "Cross-tenant platform superuser with full access."),
+    Role.ADMIN.value: ("Tenant Administrator", "Full administrative and operational access within a tenant."),
+    Role.BUSINESS_ADMIN.value: ("Business Administrator", "Manages tenant configurations, templates, policies, queues, and users."),
+    Role.PAYER_EXECUTIVE.value: ("Payer Executive", "Executive view of dashboards, analytics, and plan performance."),
+    Role.SUPERVISOR.value: ("Clinical Supervisor", "Supervises care coordination, escalations, audits, and clinical workflows."),
+    Role.COORDINATOR.value: ("Care Coordinator", "Manages member care journeys, tasks, outreach, and ride bookings."),
+    Role.COMPLIANCE_AUDITOR.value: ("Compliance Auditor", "Read-only access to audit trails, compliance data, and member records."),
+    Role.CLINICIAN.value: ("Clinician", "Clinical access to Member 360 records, notes, labs, and medications."),
+    Role.NURSE.value: ("Nurse", "Nursing access to Member 360 care plans, clinical data, and outreach."),
+    Role.CODER.value: ("Medical Coder", "Risk adjustment and HCC coding workbench access."),
+    Role.BILLING.value: ("Billing Specialist", "Claims, accumulators, and billing analytics access."),
+    Role.PATIENT.value: ("Patient / Member", "Member-facing portal and self-service access."),
+    Role.ANALYST.value: ("Clinical / Data Analyst", "Analytical and clinical read/write access across member data."),
+    Role.USER.value: ("Standard User", "Basic read access to portal and member timeline."),
+}
+
+
+async def ensure_rbac_catalog(session: AsyncSession) -> Dict[str, RbacRole]:
+    """Idempotently seed ``roles``, ``permissions``, and ``role_permissions``,
+    and backfill ``user_roles`` for any existing ``users`` rows."""
+    existing_roles_res = await session.execute(select(RbacRole))
+    roles_by_name: Dict[str, RbacRole] = {r.name: r for r in existing_roles_res.scalars().all()}
+
+    for role_enum in Role:
+        r_name = role_enum.value
+        if r_name not in roles_by_name:
+            display_name, desc = ROLE_METADATA.get(
+                r_name, (r_name.replace("_", " ").title(), f"System role: {r_name}")
+            )
+            role_row = RbacRole(
+                name=r_name,
+                display_name=display_name,
+                description=desc,
+                is_system=True,
+            )
+            session.add(role_row)
+            roles_by_name[r_name] = role_row
+    await session.flush()
+
+    # Collect all canonical permission codes across ROLE_CAPABILITIES
+    all_perm_codes: set[str] = set()
+    for caps in ROLE_CAPABILITIES.values():
+        all_perm_codes.update(caps)
+
+    existing_perms_res = await session.execute(select(RbacPermission))
+    perms_by_code: Dict[str, RbacPermission] = {
+        p.code: p for p in existing_perms_res.scalars().all()
+    }
+
+    for code in sorted(all_perm_codes):
+        if code not in perms_by_code:
+            module = code.split(":", 1)[0] if ":" in code else "general"
+            perm_row = RbacPermission(
+                code=code,
+                module=module,
+                description=f"Permission to {code.replace(':', ' ')}",
+            )
+            session.add(perm_row)
+            perms_by_code[code] = perm_row
+    await session.flush()
+
+    existing_rp_res = await session.execute(select(RolePermission))
+    existing_rp_pairs = {(rp.role_id, rp.permission_id) for rp in existing_rp_res.scalars().all()}
+
+    for role_enum in Role:
+        r_name = role_enum.value
+        role_row = roles_by_name[r_name]
+        # Resolve capabilities directly or via alias (e.g. clinician -> analyst capabilities)
+        canonical_key = normalize_role(r_name)
+        if r_name in SUPERUSER_ROLES:
+            caps = frozenset(all_perm_codes)
+        else:
+            caps = ROLE_CAPABILITIES.get(r_name) or ROLE_CAPABILITIES.get(canonical_key, frozenset())
+        for code in caps:
+            perm_row = perms_by_code.get(code)
+            if perm_row and (role_row.id, perm_row.id) not in existing_rp_pairs:
+                session.add(RolePermission(role_id=role_row.id, permission_id=perm_row.id))
+                existing_rp_pairs.add((role_row.id, perm_row.id))
+    await session.flush()
+
+    # Backfill user_roles for existing users who have users.role set
+    existing_ur_res = await session.execute(select(UserRoleAssignment))
+    existing_ur_triples = {
+        (ur.tenant_id, ur.user_id, ur.role_id) for ur in existing_ur_res.scalars().all()
+    }
+    users_res = await session.execute(select(User))
+    for u in users_res.scalars().all():
+        r_name = (u.role or "user").strip().lower()
+        role_row = roles_by_name.get(r_name) or roles_by_name.get(normalize_role(r_name))
+        if role_row and (u.tenant_id, u.id, role_row.id) not in existing_ur_triples:
+            session.add(
+                UserRoleAssignment(
+                    tenant_id=u.tenant_id,
+                    user_id=u.id,
+                    role_id=role_row.id,
+                    is_primary=True,
+                    assigned_by="system",
+                )
+            )
+            existing_ur_triples.add((u.tenant_id, u.id, role_row.id))
+    await session.flush()
+    return roles_by_name
+
+
+async def sync_user_roles(
+    session: AsyncSession,
+    user: User,
+    role_names: list[str],
+    *,
+    primary_role: Optional[str] = None,
+    assigned_by: Optional[str] = None,
+) -> list[str]:
+    """Synchronize a user's multi-role assignments in ``user_roles`` and keep
+    ``users.role`` updated with the primary role."""
+    roles_by_name = await ensure_rbac_catalog(session)
+
+    cleaned: list[str] = []
+    for r in role_names:
+        r_clean = (r or "").strip().lower()
+        if r_clean and r_clean not in cleaned:
+            cleaned.append(r_clean)
+    if not cleaned:
+        cleaned = [(primary_role or user.role or "user").strip().lower()]
+
+    effective_primary = (primary_role or cleaned[0]).strip().lower()
+    if effective_primary not in cleaned:
+        cleaned.insert(0, effective_primary)
+
+    user.role = effective_primary
+
+    # Fetch current assignments for this user
+    stmt = select(UserRoleAssignment).where(
+        UserRoleAssignment.user_id == user.id,
+        UserRoleAssignment.tenant_id == user.tenant_id,
+    )
+    current_assignments = (await session.execute(stmt)).scalars().all()
+    current_by_role_id = {a.role_id: a for a in current_assignments}
+
+    desired_role_ids: set[int] = set()
+    for r_name in cleaned:
+        role_row = roles_by_name.get(r_name) or roles_by_name.get(normalize_role(r_name))
+        if not role_row:
+            continue
+        desired_role_ids.add(role_row.id)
+        is_prim = r_name == effective_primary
+        if role_row.id in current_by_role_id:
+            current_by_role_id[role_row.id].is_primary = is_prim
+        else:
+            session.add(
+                UserRoleAssignment(
+                    tenant_id=user.tenant_id,
+                    user_id=user.id,
+                    role_id=role_row.id,
+                    is_primary=is_prim,
+                    assigned_by=assigned_by,
+                )
+            )
+
+    for role_id, assignment in current_by_role_id.items():
+        if role_id not in desired_role_ids:
+            await session.delete(assignment)
+
+    await session.flush()
+    return cleaned

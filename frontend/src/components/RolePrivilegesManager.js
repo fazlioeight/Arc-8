@@ -62,6 +62,7 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
     title: "",
     department: "",
     role: "clinician",
+    roles: ["clinician"],
     is_active: true,
     newPassword: "",
   });
@@ -83,6 +84,7 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
     password: "",
     name: "",
     role: "clinician",
+    roles: ["clinician"],
   });
   const [addingUser, setAddingUser] = useState(false);
 
@@ -228,10 +230,14 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
     }
   };
 
-  // Handle Admin re-assigning a role to a specific user
+  // Handle Admin re-assigning a primary role to a specific user
   const handleAssignRoleToUser = async (userId, newRoleKey) => {
     const targetUser = users.find((u) => u.id === userId);
     if (!targetUser) return;
+    const existingRoles = Array.isArray(targetUser.roles) && targetUser.roles.length
+      ? targetUser.roles
+      : [targetUser.role || newRoleKey];
+    const nextRoles = Array.from(new Set([newRoleKey, ...existingRoles.filter((r) => r && r !== targetUser.role)]));
 
     try {
       if (token && tenant) {
@@ -239,11 +245,11 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
           token,
           tenant,
           userId,
-          payload: { role: newRoleKey },
+          payload: { role: newRoleKey, roles: nextRoles },
         });
       }
       setUsers((prev) =>
-        prev.map((u) => (u.id === userId ? { ...u, role: newRoleKey } : u))
+        prev.map((u) => (u.id === userId ? { ...u, role: newRoleKey, roles: nextRoles } : u))
       );
       const roleDef = ROLE_DEFINITIONS.find((r) => r.key === newRoleKey);
       triggerToast(`Allotted role "${roleDef?.name || newRoleKey}" to ${targetUser.email}`);
@@ -251,17 +257,20 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
       console.error("Failed to allot role:", err);
       // Still update locally for interactive preview
       setUsers((prev) =>
-        prev.map((u) => (u.id === userId ? { ...u, role: newRoleKey } : u))
+        prev.map((u) => (u.id === userId ? { ...u, role: newRoleKey, roles: nextRoles } : u))
       );
       triggerToast(`Role updated locally for ${targetUser.email}`);
     }
   };
 
-  // Handle Admin creating a new user with an allotted role
+  // Handle Admin creating a new user with one or multiple allotted roles
   const handleCreateUser = async (e) => {
     e.preventDefault();
     if (!newUserForm.email || !newUserForm.password) return;
     setAddingUser(true);
+    const selectedRoles = Array.from(
+      new Set([newUserForm.role, ...(Array.isArray(newUserForm.roles) ? newUserForm.roles : [])].filter(Boolean))
+    );
     try {
       let createdUser = null;
       if (token && tenant) {
@@ -272,6 +281,7 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
             email: newUserForm.email,
             password: newUserForm.password,
             role: newUserForm.role,
+            roles: selectedRoles,
             is_active: true,
           },
         });
@@ -281,13 +291,14 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
         email: newUserForm.email,
         name: newUserForm.name || newUserForm.email.split("@")[0],
         role: newUserForm.role,
+        roles: selectedRoles,
         is_active: true,
       };
-      setUsers((prev) => [...prev, newUserRecord]);
+      setUsers((prev) => [...prev, { ...newUserRecord, roles: newUserRecord.roles || selectedRoles }]);
       setShowAddUserModal(false);
-      setNewUserForm({ email: "", password: "", name: "", role: "clinician" });
+      setNewUserForm({ email: "", password: "", name: "", role: "clinician", roles: ["clinician"] });
       const roleDef = ROLE_DEFINITIONS.find((r) => r.key === newUserRecord.role);
-      triggerToast(`Provisioned new user ${newUserRecord.email} as "${roleDef?.name}".`);
+      triggerToast(`Provisioned new user ${newUserRecord.email} as "${roleDef?.name}" (${selectedRoles.length} role${selectedRoles.length > 1 ? "s" : ""}).`);
     } catch (err) {
       console.error("Failed to provision user:", err);
       triggerToast(err.message || "Failed to provision user");
@@ -412,13 +423,18 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
   };
 
   const openEditUserModal = (u) => {
+    const primaryRole = u.role || "clinician";
+    const userRoles = Array.isArray(u.roles) && u.roles.length
+      ? Array.from(new Set([primaryRole, ...u.roles]))
+      : [primaryRole];
     setEditingUser(u);
     setEditUserForm({
       name: u.name || "",
       email: u.email || "",
       title: u.title || "",
       department: u.department || "",
-      role: u.role || "clinician",
+      role: primaryRole,
+      roles: userRoles,
       is_active: u.is_active !== false,
       newPassword: "",
     });
@@ -428,6 +444,9 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
     if (e && e.preventDefault) e.preventDefault();
     if (!editingUser) return;
     setSavingEditUser(true);
+    const selectedRoles = Array.from(
+      new Set([editUserForm.role, ...(Array.isArray(editUserForm.roles) ? editUserForm.roles : [])].filter(Boolean))
+    );
     try {
       const oldEmail = (editingUser.email || "").toLowerCase();
       const newEmail = (editUserForm.email || "").trim().toLowerCase();
@@ -435,6 +454,7 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
       if (token && tenant && typeof editingUser.id === "number") {
         const patchPayload = {
           role: editUserForm.role,
+          roles: selectedRoles,
           is_active: editUserForm.is_active,
         };
         if (editUserForm.newPassword) {
@@ -458,6 +478,7 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
               title: editUserForm.title.trim(),
               department: editUserForm.department.trim(),
               role: editUserForm.role,
+              roles: selectedRoles,
               is_active: editUserForm.is_active,
             };
           }
@@ -470,7 +491,7 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
         resetUserPermissions(oldEmail);
       }
 
-      triggerToast(`Account details updated for ${editUserForm.name || editUserForm.email}`);
+      triggerToast(`Account & roles (${selectedRoles.length}) updated for ${editUserForm.name || editUserForm.email}`);
       setEditingUser(null);
     } catch (err) {
       console.error("Failed to update user:", err);
@@ -893,12 +914,22 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
                         {u.email}
                       </td>
 
-                      {/* Role Badge */}
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${getRoleBadgeClasses(u.role)}`}>
-                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                          {currentRoleDef.name}
-                        </span>
+                      {/* Role Badge(s) */}
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role]).map((roleKey) => {
+                            const rDef = ROLE_DEFINITIONS.find((r) => r.key === roleKey) || { name: roleKey };
+                            return (
+                              <span
+                                key={roleKey}
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${getRoleBadgeClasses(roleKey)}`}
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                                {rDef.name}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </td>
 
                       {/* Allot Role Dropdown (Interactive Role Assignment by Admin) */}
@@ -1452,11 +1483,16 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                        Assigned System Role
+                        Primary System Role
                       </label>
                       <select
                         value={editUserForm.role}
-                        onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value })}
+                        onChange={(e) => {
+                          const newPrimary = e.target.value;
+                          const prevRoles = Array.isArray(editUserForm.roles) ? editUserForm.roles : [editUserForm.role];
+                          const nextRoles = Array.from(new Set([newPrimary, ...prevRoles.filter((r) => r && r !== editUserForm.role)]));
+                          setEditUserForm({ ...editUserForm, role: newPrimary, roles: nextRoles });
+                        }}
                         className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
                       >
                         {ROLE_DEFINITIONS.map((r) => (
@@ -1479,6 +1515,62 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
                         <option value="active">Active (Access Allowed)</option>
                         <option value="inactive">Suspended / Inactive</option>
                       </select>
+                    </div>
+                  </div>
+
+                  {/* Multi-Role RBAC Assignment Pills */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Assigned RBAC Roles (Multi-Role Support)
+                      </span>
+                      <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold text-sky-500 border border-sky-500/20">
+                        {(editUserForm.roles || [editUserForm.role]).length} Role{(editUserForm.roles || [editUserForm.role]).length === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Click to assign multiple roles to this user. Privileges from all selected roles are combined.
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pt-1">
+                      {ROLE_DEFINITIONS.map((r) => {
+                        const assigned = Array.isArray(editUserForm.roles) && editUserForm.roles.length
+                          ? editUserForm.roles
+                          : [editUserForm.role];
+                        const isChecked = assigned.includes(r.key);
+                        const isPrimary = editUserForm.role === r.key;
+                        return (
+                          <button
+                            key={r.key}
+                            type="button"
+                            onClick={() => {
+                              if (isChecked) {
+                                if (assigned.length <= 1) return;
+                                const nextRoles = assigned.filter((k) => k !== r.key);
+                                const nextPrimary = isPrimary ? nextRoles[0] : editUserForm.role;
+                                setEditUserForm({ ...editUserForm, role: nextPrimary, roles: nextRoles });
+                              } else {
+                                setEditUserForm({
+                                  ...editUserForm,
+                                  roles: Array.from(new Set([...assigned, r.key])),
+                                });
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition border ${
+                              isChecked
+                                ? "bg-sky-600 text-white border-sky-500 shadow-xs"
+                                : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
+                            }`}
+                          >
+                            <span>{isChecked ? "✓" : "+"}</span>
+                            <span>{r.name}</span>
+                            {isPrimary && (
+                              <span className="rounded bg-white/20 px-1 text-[9px] uppercase font-bold">
+                                Primary
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1608,11 +1700,16 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
 
               <div>
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Allotted Healthcare Role *
+                  Primary Healthcare Role *
                 </label>
                 <select
                   value={newUserForm.role}
-                  onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value })}
+                  onChange={(e) => {
+                    const newPrimary = e.target.value;
+                    const prevRoles = Array.isArray(newUserForm.roles) ? newUserForm.roles : [newUserForm.role];
+                    const nextRoles = Array.from(new Set([newPrimary, ...prevRoles.filter((r) => r && r !== newUserForm.role)]));
+                    setNewUserForm({ ...newUserForm, role: newPrimary, roles: nextRoles });
+                  }}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white focus:border-sky-500 focus:outline-none"
                 >
                   {ROLE_DEFINITIONS.map((r) => (
@@ -1621,9 +1718,58 @@ const RolePrivilegesManager = ({ initialTab = "user_allotment" }) => {
                     </option>
                   ))}
                 </select>
-                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  User will automatically inherit the module & chart tab privileges configured for this role.
-                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Assigned RBAC Roles (Multi-Role Support)
+                  </span>
+                  <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold text-sky-500 border border-sky-500/20">
+                    {(newUserForm.roles || [newUserForm.role]).length} Role{(newUserForm.roles || [newUserForm.role]).length === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-1">
+                  {ROLE_DEFINITIONS.map((r) => {
+                    const assigned = Array.isArray(newUserForm.roles) && newUserForm.roles.length
+                      ? newUserForm.roles
+                      : [newUserForm.role];
+                    const isChecked = assigned.includes(r.key);
+                    const isPrimary = newUserForm.role === r.key;
+                    return (
+                      <button
+                        key={r.key}
+                        type="button"
+                        onClick={() => {
+                          if (isChecked) {
+                            if (assigned.length <= 1) return;
+                            const nextRoles = assigned.filter((k) => k !== r.key);
+                            const nextPrimary = isPrimary ? nextRoles[0] : newUserForm.role;
+                            setNewUserForm({ ...newUserForm, role: nextPrimary, roles: nextRoles });
+                          } else {
+                            setNewUserForm({
+                              ...newUserForm,
+                              roles: Array.from(new Set([...assigned, r.key])),
+                            });
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition border ${
+                          isChecked
+                            ? "bg-sky-600 text-white border-sky-500 shadow-xs"
+                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
+                        }`}
+                      >
+                        <span>{isChecked ? "✓" : "+"}</span>
+                        <span>{r.name}</span>
+                        {isPrimary && (
+                          <span className="rounded bg-white/20 px-1 text-[9px] uppercase font-bold">
+                            Primary
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">

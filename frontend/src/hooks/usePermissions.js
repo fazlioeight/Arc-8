@@ -29,18 +29,8 @@ export const usePermissions = () => {
     return () => window.removeEventListener("permissions:updated", handleUpdate);
   }, []);
 
-  const currentRole = useMemo(() => {
-    const emailLower = (user?.email || "").toLowerCase();
-    if (!isImpersonating && emailLower) {
-      const matchedPersona = DEMO_PERSONAS.find(
-        (p) => p.email.toLowerCase() === emailLower
-      );
-      if (matchedPersona?.role) {
-        return matchedPersona.role;
-      }
-    }
-    const r = (user?.role || authRole || "user").toLowerCase();
-    // Normalize aliases without conflating distinct roles
+  const normalizeRoleKey = useCallback((rawRole) => {
+    const r = (rawRole || "user").toLowerCase();
     if (r === "platform_admin") return ROLES.PLATFORM_ADMIN;
     if (r === "admin") return ROLES.ADMIN;
     if (r === "business_admin") return ROLES.BUSINESS_ADMIN;
@@ -54,7 +44,31 @@ export const usePermissions = () => {
     if (r === "billing" || r === "finance") return ROLES.BILLING;
     if (r === "patient" || r === "member" || r === "user") return ROLES.PATIENT;
     return r;
-  }, [user?.email, user?.role, authRole, isImpersonating]);
+  }, []);
+
+  const currentRole = useMemo(() => {
+    const emailLower = (user?.email || "").toLowerCase();
+    if (!isImpersonating && emailLower) {
+      const matchedPersona = DEMO_PERSONAS.find(
+        (p) => p.email.toLowerCase() === emailLower
+      );
+      if (matchedPersona?.role && (!Array.isArray(user?.roles) || user.roles.length <= 1)) {
+        return matchedPersona.role;
+      }
+    }
+    return normalizeRoleKey(user?.role || authRole || "user");
+  }, [user?.email, user?.role, user?.roles, authRole, isImpersonating, normalizeRoleKey]);
+
+  const currentRoles = useMemo(() => {
+    const rawList = Array.isArray(user?.roles) && user.roles.length
+      ? user.roles
+      : [currentRole];
+    const normalized = rawList.map((r) => normalizeRoleKey(r)).filter(Boolean);
+    if (currentRole && !normalized.includes(currentRole)) {
+      normalized.unshift(currentRole);
+    }
+    return Array.from(new Set(normalized));
+  }, [user?.roles, currentRole, normalizeRoleKey]);
 
   const activeRoleConfig = useMemo(() => {
     return (
@@ -71,12 +85,16 @@ export const usePermissions = () => {
     if (emailLower && Array.isArray(userOverrides[emailLower])) {
       return new Set(userOverrides[emailLower]);
     }
-    const rolePerms = matrix[currentRole] || DEFAULT_ROLE_PERMISSIONS[currentRole] || [];
-    return new Set(rolePerms);
-  }, [matrix, userOverrides, currentRole, user?.email]);
+    const unionPerms = new Set();
+    currentRoles.forEach((rKey) => {
+      const rolePerms = matrix[rKey] || DEFAULT_ROLE_PERMISSIONS[rKey] || [];
+      rolePerms.forEach((p) => unionPerms.add(p));
+    });
+    return unionPerms;
+  }, [matrix, userOverrides, currentRoles, user?.email]);
 
-  const isPlatformAdmin = currentRole === ROLES.PLATFORM_ADMIN;
-  const isAdmin = isPlatformAdmin || currentRole === ROLES.ADMIN;
+  const isPlatformAdmin = currentRoles.includes(ROLES.PLATFORM_ADMIN);
+  const isAdmin = isPlatformAdmin || currentRoles.includes(ROLES.ADMIN);
 
   const can = useCallback(
     (permissionKey) => {
@@ -101,9 +119,9 @@ export const usePermissions = () => {
 
   const hasRole = useCallback(
     (...roles) => {
-      return roles.includes(currentRole);
+      return roles.some((r) => currentRoles.includes(r));
     },
-    [currentRole]
+    [currentRoles]
   );
 
   const updateRolePermissions = useCallback((roleKey, newPermissionsList) => {
@@ -208,6 +226,7 @@ export const usePermissions = () => {
 
   return {
     currentRole,
+    currentRoles,
     activeRoleConfig,
     isAdmin,
     isPlatformAdmin,

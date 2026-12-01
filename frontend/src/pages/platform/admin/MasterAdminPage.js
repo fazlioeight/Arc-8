@@ -115,7 +115,7 @@ const MasterAdminPage = () => {
   const [savingPurchases, setSavingPurchases] = useState(false);
   const [users, setUsers] = useState([]);
   const [selectedUserId, setSelectedUserId] = useState(null);
-  const [form, setForm] = useState({ email: "", password: "", role: "user", is_active: true, applications: {} });
+  const [form, setForm] = useState({ email: "", password: "", role: "user", roles: ["user"], is_active: true, applications: {} });
   const [mode, setMode] = useState("view"); // "view" | "create" | "edit"
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
@@ -159,6 +159,7 @@ const MasterAdminPage = () => {
             email: first.email,
             password: "",
             role: first.role,
+            roles: Array.isArray(first.roles) && first.roles.length ? first.roles : [first.role],
             is_active: first.is_active,
             applications: buildApplicationState(sortedApps, first.applications),
           });
@@ -168,6 +169,7 @@ const MasterAdminPage = () => {
             email: "",
             password: "",
             role: "user",
+            roles: ["user"],
             is_active: true,
             applications: buildApplicationState(sortedApps, {}),
           });
@@ -299,6 +301,7 @@ const filteredUsers = useMemo(() => {
       email: "",
       password: "",
       role: "user",
+      roles: ["user"],
       is_active: true,
       applications: buildApplicationState(apps, {}),
     });
@@ -313,13 +316,36 @@ const filteredUsers = useMemo(() => {
       email: userRecord.email,
       password: "",
       role: userRecord.role,
+      roles: Array.isArray(userRecord.roles) && userRecord.roles.length ? userRecord.roles : [userRecord.role],
       is_active: userRecord.is_active,
       applications: buildApplicationState(apps, userRecord.applications),
     });
   };
 
   const handleFieldChange = (key, value) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => {
+      if (key === "role") {
+        const existingRoles = Array.isArray(prev.roles) ? prev.roles : [prev.role];
+        const nextRoles = Array.from(new Set([value, ...existingRoles.filter((r) => r && r !== prev.role)]));
+        return { ...prev, role: value, roles: nextRoles };
+      }
+      return { ...prev, [key]: value };
+    });
+  };
+
+  const handleToggleUserRole = (roleKey) => {
+    setForm((prev) => {
+      const currentList = Array.isArray(prev.roles) && prev.roles.length ? prev.roles : [prev.role];
+      const hasRole = currentList.includes(roleKey);
+      if (hasRole) {
+        if (currentList.length <= 1) return prev; // Keep at least one role
+        const nextRoles = currentList.filter((r) => r !== roleKey);
+        const nextPrimary = prev.role === roleKey ? nextRoles[0] : prev.role;
+        return { ...prev, role: nextPrimary, roles: nextRoles };
+      }
+      const nextRoles = Array.from(new Set([...currentList, roleKey]));
+      return { ...prev, roles: nextRoles };
+    });
   };
 
   const handleApplicationChange = (appKey, level) => {
@@ -357,6 +383,9 @@ const filteredUsers = useMemo(() => {
     setSaving(true);
     try {
       const normalizedApplications = buildApplicationState(apps, form.applications);
+      const selectedRoles = Array.from(
+        new Set([form.role, ...(Array.isArray(form.roles) ? form.roles : [])].filter(Boolean))
+      );
       if (mode === "create") {
         const email = form.email.trim().toLowerCase();
         if (sampleMode) {
@@ -364,6 +393,7 @@ const filteredUsers = useMemo(() => {
             id: `sample-user-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
             email,
             role: form.role,
+            roles: selectedRoles,
             is_active: form.is_active,
             applications: normalizedApplications,
           };
@@ -374,6 +404,7 @@ const filteredUsers = useMemo(() => {
             email: created.email,
             password: "",
             role: created.role,
+            roles: created.roles,
             is_active: created.is_active,
             applications: buildApplicationState(apps, created.applications),
           });
@@ -386,6 +417,7 @@ const filteredUsers = useMemo(() => {
           email,
           password: form.password,
           role: form.role,
+          roles: selectedRoles,
           is_active: form.is_active,
           applications: toPayloadApplications(form.applications),
           __fullApplications: normalizedApplications,
@@ -398,6 +430,7 @@ const filteredUsers = useMemo(() => {
           email: created.email,
           password: "",
           role: created.role,
+          roles: Array.isArray(created.roles) && created.roles.length ? created.roles : selectedRoles,
           is_active: created.is_active,
           applications: buildApplicationState(apps, created.applications),
         });
@@ -406,6 +439,7 @@ const filteredUsers = useMemo(() => {
       } else if (mode === "edit" && selectedUser) {
         const payload = {
           role: form.role,
+          roles: selectedRoles,
           is_active: form.is_active,
           applications: toPayloadApplications(form.applications),
           __fullApplications: normalizedApplications,
@@ -418,6 +452,7 @@ const filteredUsers = useMemo(() => {
           const updated = {
             ...selectedUser,
             role: form.role,
+            roles: selectedRoles,
             is_active: form.is_active,
             applications: normalizedApplications,
           };
@@ -429,6 +464,7 @@ const filteredUsers = useMemo(() => {
             email: updated.email,
             password: "",
             role: updated.role,
+            roles: updated.roles,
             is_active: updated.is_active,
             applications: buildApplicationState(apps, updated.applications),
           });
@@ -445,6 +481,7 @@ const filteredUsers = useMemo(() => {
           email: updated.email,
           password: "",
           role: updated.role,
+          roles: Array.isArray(updated.roles) && updated.roles.length ? updated.roles : selectedRoles,
           is_active: updated.is_active,
           applications: buildApplicationState(apps, updated.applications),
         });
@@ -567,10 +604,18 @@ const filteredUsers = useMemo(() => {
                             {summarizeApplications(apps, record.applications)}
                           </p>
                         </div>
-                        <div>
+                        <div className="flex flex-wrap items-center gap-1">
                           <span className={`inline-flex items-center rounded-full px-2 py-1 text-[11px] font-semibold ${roleTone(record.role)}`}>
                             {formatGlobalRole(record.role)}
                           </span>
+                          {Array.isArray(record.roles) && record.roles.length > 1 && (
+                            <span
+                              className="inline-flex items-center rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-200 dark:ring-indigo-500/40"
+                              title={record.roles.map((r) => formatGlobalRole(r)).join(", ")}
+                            >
+                              +{record.roles.length - 1}
+                            </span>
+                          )}
                         </div>
                         <div>
                           <span className={`inline-flex items-center rounded-full px-2 py-1 text-[11px] font-semibold ${statusTone(record.is_active)}`}>
@@ -729,7 +774,7 @@ const filteredUsers = useMemo(() => {
                     </label>
 
                     <label className="space-y-1 text-sm">
-                      <span className="text-slate-700 dark:text-slate-200">Global role</span>
+                      <span className="text-slate-700 dark:text-slate-200">Primary Global Role</span>
                       <select
                         value={form.role}
                         onChange={(e) => handleFieldChange("role", e.target.value)}
@@ -760,6 +805,56 @@ const filteredUsers = useMemo(() => {
                       />
                       Active user
                     </label>
+                  </div>
+
+                  <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          Assigned RBAC Roles (Multi-Role Support)
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Select one or multiple roles for this user (`user_roles` table). User receives combined permissions from all checked roles.
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-200 dark:ring-indigo-500/40">
+                        {(form.roles || [form.role]).length} role{(form.roles || [form.role]).length === 1 ? "" : "s"} assigned
+                      </span>
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {Object.entries(ROLE_LABELS)
+                        .filter(([roleKey]) => isPlatformAdmin || roleKey !== "platform_admin")
+                        .map(([roleKey, roleLabel]) => {
+                          const assignedList = Array.isArray(form.roles) && form.roles.length ? form.roles : [form.role];
+                          const isChecked = assignedList.includes(roleKey);
+                          const isPrimary = form.role === roleKey;
+                          return (
+                            <button
+                              key={roleKey}
+                              type="button"
+                              onClick={() => handleToggleUserRole(roleKey)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                                isChecked
+                                  ? "bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-600 dark:bg-sky-600 dark:ring-sky-500"
+                                  : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-700 dark:hover:bg-slate-700"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                readOnly
+                                checked={isChecked}
+                                className="h-3.5 w-3.5 rounded border-slate-300 pointer-events-none"
+                              />
+                              <span>{roleLabel}</span>
+                              {isPrimary && (
+                                <span className="rounded bg-white/20 px-1 py-0.2 text-[9px] font-bold uppercase">
+                                  Primary
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                    </div>
                   </div>
 
                   <div className="mt-6 space-y-3">

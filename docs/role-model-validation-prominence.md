@@ -3,9 +3,11 @@
 **Goal:** Confirm with Prominence that Arc-8's role model correctly separates clinical and non-clinical staff, covers Member Services, and protects sensitive records.
 
 ## 1. Current state (from code)
-- `users.role` is a free string defaulting to `user` ([tables.py](../backend/app/models/tables.py#L78)); in practice only `user` and `admin`.
-- Access is controlled by `users.app_permissions` (JSON map of app -> level, e.g. `portal`, `admin_console`) ([migration](../backend/alembic/versions/20251004_000003_normalize_app_permissions.py)).
-- **Gaps:** no clinical/non-clinical distinction, no Member Services role, no sensitive-record (PHI) tagging or access control, no break-glass or audit requirement.
+- **Normalized database-backed RBAC (implemented):** Control-plane tables `roles`, `permissions`, `role_permissions`, and `user_roles` are defined in [tables.py](../backend/app/models/tables.py) and migrated via [20260623_000022_standard_rbac_tables.py](../backend/alembic/versions/20260623_000022_standard_rbac_tables.py). See [RBAC_ARCHITECTURE.md](./RBAC_ARCHITECTURE.md) for the complete technical reference.
+- **14 canonical roles & 31 permission codes:** Covers `platform_admin`, `admin`, `business_admin`, `payer_executive`, `supervisor`, `coordinator`, `compliance_auditor`, `clinician`, `nurse`, `coder`, `billing`, `patient`, plus legacy `analyst` and `user`. Enforced deny-by-default via [rbac.py](../backend/app/utils/rbac.py) (`require_role`, `require_permission`, `require_mutation_allowed`, `require_clinical_authoring_allowed`, `authorize_access`).
+- **Multi-role support:** Users can hold multiple roles in `user_roles` (union permission semantics across backend JWTs/dependencies and frontend `usePermissions`), while `users.role` stays synced to the primary role for backward compatibility.
+- **Application entitlements:** Per-app levels in `users.app_permissions` ([migration](../backend/alembic/versions/20251004_000003_normalize_app_permissions.py)) continue to compose alongside RBAC.
+- **Remaining gaps to validate with Prominence:** dedicated Member Services role scope sign-off, record-level `sensitivity` tagging (`standard` / `clinical` / `restricted` / 42 CFR Part 2), and break-glass access approval workflow.
 
 ## 2. Proposed role model (to validate)
 | Role | Group | Access summary |

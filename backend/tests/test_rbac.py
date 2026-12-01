@@ -12,9 +12,27 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.models.tables import PortalSavedItem, Tenant, User
+from app.models.tables import (
+    PortalSavedItem,
+    RbacPermission,
+    RbacRole,
+    RolePermission,
+    Tenant,
+    User,
+    UserRoleAssignment,
+)
 from app.db.session import control_session
-from app.utils.rbac import Role, authorize_access, normalize_role, require_role
+from app.utils.rbac import (
+    Role,
+    authorize_access,
+    ensure_rbac_catalog,
+    normalize_role,
+    require_clinical_authoring_allowed,
+    require_mutation_allowed,
+    require_permission,
+    require_role,
+    sync_user_roles,
+)
 from app.utils.security import AuthenticatedUser
 
 pytestmark = pytest.mark.anyio("asyncio")
@@ -132,3 +150,73 @@ async def test_unknown_resource_type_fails_closed():
         with pytest.raises(HTTPException) as exc:
             await authorize_access(session, user, SimpleNamespace(id=1), 1, "no_such_type")
         assert exc.value.status_code == 403
+
+
+# ── Standard RBAC Tables & Multi-Role Support ──────────────────────────────
+
+
+async def test_rbac_tables_seeded_and_multi_role_assignment():
+    async with control_session() as session:
+        roles_by_name = await ensure_rbac_catalog(session)
+        await session.commit()
+
+        assert "coordinator" in roles_by_name
+        assert "compliance_auditor" in roles_by_name
+        assert "business_admin" in roles_by_name
+
+        perms = (await session.execute(select(RbacPermission))).scalars().all()
+        assert len(perms) >= 15
+
+        rps = (await session.execute(select(RolePermission))).scalars().all()
+        assert len(rps) > 0
+
+        tenant = await session.scalar(select(Tenant).where(Tenant.key == "prominencehealth"))
+        user = await session.scalar(
+            select(User).where(User.email == "user@example.com", User.tenant_id == tenant.id)
+        )
+
+        # Assign multiple roles to a single user
+        synced = await sync_user_roles(
+            session,
+            user,
+            ["coordinator", "compliance_auditor"],
+            primary_role="coordinator",
+            assigned_by="admin@prominencehealth.com",
+        )
+        await session.commit()
+        assert synced == ["coordinator", "compliance_auditor"]
+        assert user.role == "coordinator"
+
+        assignments = (
+            await session.execute(
+                select(UserRoleAssignment).where(
+                    UserRoleAssignment.user_id == user.id,
+                    UserRoleAssignment.tenant_id == tenant.id,
+                )
+            )
+        ).scalars().all()
+        assigned_names = {a.role.name for a in assignments}
+        assert assigned_names == {"coordinator", "compliance_auditor"}
+
+        # Verify multi-role user gets union of permissions from both roles
+        multi_role_user = AuthenticatedUser(
+            id=user.id,
+            email=user.email,
+            tenant_id=tenant.id,
+            tenant_key=tenant.key,
+            role="coordinator",
+            roles=["coordinator", "compliance_auditor"],
+            scopes=[],
+            app_permissions={},
+        )
+        # m360:write comes from coordinator; audit:read comes from compliance_auditor
+        assert await require_permission("m360:write")(current_user=multi_role_user) is multi_role_user
+        assert await require_permission("audit:read")(current_user=multi_role_user) is multi_role_user
+        assert await require_role("compliance_auditor")(current_user=multi_role_user) is multi_role_user
+        assert await require_role("coordinator")(current_user=multi_role_user) is multi_role_user
+        assert await require_mutation_allowed()(current_user=multi_role_user) is multi_role_user
+        assert await require_clinical_authoring_allowed()(current_user=multi_role_user) is multi_role_user
+
+        # Restore original role for other tests
+        await sync_user_roles(session, user, ["analyst"], primary_role="analyst")
+        await session.commit()

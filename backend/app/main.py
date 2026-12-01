@@ -150,6 +150,26 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 @app.on_event("startup")
+async def seed_rbac_tables_on_startup() -> None:
+    """Ensure the RBAC tables (roles, permissions, role_permissions, user_roles) exist and are seeded."""
+    import logging
+    from .db.session import _create_control_engine, control_session
+    from .models.tables import ControlBase
+    from .utils.rbac import ensure_rbac_catalog
+
+    log = logging.getLogger("arc8.rbac")
+    try:
+        engine = _create_control_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(ControlBase.metadata.create_all)
+        async with control_session() as session:
+            await ensure_rbac_catalog(session)
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("rbac_catalog_startup_sync_warning", extra={"error": str(exc)})
+
+
+@app.on_event("startup")
 async def probe_member360_storage() -> None:
     """Verify the document storage backend can talk to its target on boot.
 
@@ -214,12 +234,21 @@ def _build_login_response(user: User, tenant: TenantContext) -> dict:
     purchased_applications = sorted(
         key for key, enabled in (tenant.purchased_applications or {}).items() if enabled
     )
+    primary_role = user.role or "user"
+    assigned_roles: list[str] = [primary_role]
+    loaded_user_roles = user.__dict__.get("user_roles") or []
+    for ur in loaded_user_roles:
+        loaded_role = ur.__dict__.get("role") if hasattr(ur, "__dict__") else None
+        if loaded_role and getattr(loaded_role, "name", None):
+            if loaded_role.name not in assigned_roles:
+                assigned_roles.append(loaded_role.name)
     token = create_access_token(
         {
             "sub": user.email,
             "tid": tenant.key,
             "uid": user.id,
-            "role": user.role or "user",
+            "role": primary_role,
+            "roles": assigned_roles,
             "scp": sorted(applications.keys()),
             # Carries MFA state into the session so require_mfa can gate PHI
             # routes without an extra DB round-trip per request.
@@ -230,7 +259,8 @@ def _build_login_response(user: User, tenant: TenantContext) -> dict:
         "token": token,
         "email": user.email,
         "tenant": tenant.key,
-        "role": user.role or "user",
+        "role": primary_role,
+        "roles": assigned_roles,
         "applications": applications,
         "purchased_applications": purchased_applications,
         "available_applications": sorted(available_app_keys),
@@ -793,7 +823,12 @@ async def tenant_self(
         "feature_flags": tenant.feature_flags,
         "purchased_applications": purchased_applications,
         "available_applications": available_applications,
-        "user": {"email": current_user.email, "role": current_user.role, "applications": current_user.app_permissions},
+        "user": {
+            "email": current_user.email,
+            "role": current_user.role,
+            "roles": current_user.effective_roles,
+            "applications": current_user.app_permissions,
+        },
     }
 
 
