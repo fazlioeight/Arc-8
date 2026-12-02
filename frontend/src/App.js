@@ -121,7 +121,6 @@ const Shell = ({ themePreference, setThemePreference }) => {
     location.pathname === "/" ||
     location.pathname === "/login" ||
     location.pathname === "/pricing" ||
-    location.pathname === ROUTES.DOCS ||
     location.pathname.startsWith("/about") ||
     location.pathname.startsWith("/products") ||
     location.pathname.startsWith("/insights") ||

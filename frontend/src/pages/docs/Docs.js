@@ -96,26 +96,60 @@ const Docs = () => {
   const [expandedIds, setExpandedIds] = useState({});
   const [isLoading, setIsLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
-  const [pdfPreviewUrl, setPdfPreviewUrl] = useState(null);
+  const [pdfPreviewState, setPdfPreviewState] = useState(null);
   const [pdfBusy, setPdfBusy] = useState(false);
 
-  const fetchManualPdfBlobUrl = async () => {
+  const buildChapterFilename = (title) => {
+    if (!title) return 'Arc-8_User_Manual_v2.pdf';
+    const slug = String(title)
+      .replace(/[^A-Za-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 56)
+      .replace(/_+$/, '');
+    return slug ? `Arc-8_${slug}.pdf` : 'Arc-8_User_Manual_v2.pdf';
+  };
+
+  const fetchManualPdfBlob = async ({ articleId = null, title = null, inline = false } = {}) => {
     const apiBase = resolveApiBase();
     const headers = {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(tenant ? { 'X-Tenant-Key': tenant } : {}),
     };
-    const res = await fetch(`${apiBase}/api/docs/manual.pdf`, { headers });
+    const params = new URLSearchParams();
+    if (articleId != null) params.set('article_id', String(articleId));
+    if (effectiveRoleFilter) params.set('role', effectiveRoleFilter);
+    if (inline) params.set('inline', 'true');
+    const qs = params.toString();
+    const res = await fetch(`${apiBase}/api/docs/manual.pdf${qs ? `?${qs}` : ''}`, { headers });
     if (!res.ok) throw new Error('Unable to load User Manual PDF');
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = cd.match(/filename="?([^"]+)"?/i);
+    const filename = (match && match[1]) || buildChapterFilename(title);
     const blob = await res.blob();
-    return URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+    return {
+      url: URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })),
+      filename,
+    };
   };
 
-  const handlePreviewManualPdf = async () => {
+  const handlePreviewManualPdf = async (chapter = null) => {
     setPdfBusy(true);
+    setSearchError(null);
     try {
-      const url = await fetchManualPdfBlobUrl();
-      setPdfPreviewUrl(url);
+      const { url, filename } = await fetchManualPdfBlob({
+        articleId: chapter?.articleId ?? null,
+        title: chapter?.title ?? null,
+        inline: true,
+      });
+      setPdfPreviewState((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return {
+          url,
+          filename,
+          articleId: chapter?.articleId ?? null,
+          title: chapter?.title || 'Arc-8 Enterprise User Manual (v2.0)',
+        };
+      });
     } catch (err) {
       setSearchError(err.message || String(err));
     } finally {
@@ -123,13 +157,18 @@ const Docs = () => {
     }
   };
 
-  const handleDownloadManualPdf = async () => {
+  const handleDownloadManualPdf = async (chapter = null) => {
     setPdfBusy(true);
+    setSearchError(null);
     try {
-      const url = await fetchManualPdfBlobUrl();
+      const { url, filename } = await fetchManualPdfBlob({
+        articleId: chapter?.articleId ?? null,
+        title: chapter?.title ?? null,
+        inline: false,
+      });
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'Arc-8_User_Manual_v2.pdf';
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -217,7 +256,7 @@ const Docs = () => {
         tenant: tenant || 'prominencehealth',
         role: effectiveRoleFilter === 'all' ? 'admin' : effectiveRoleFilter,
         can,
-        limitPerGroup: 5,
+        limitPerGroup: 10,
       }).then((res) => {
         if (!cancelled) {
           setSiteResults({
@@ -259,6 +298,7 @@ const Docs = () => {
       matchedArticles.forEach((art) => {
         items.push({
           uid: `manual-${art.id}`,
+          articleId: art.id,
           type: 'User Manual',
           breadcrumb: `Arc-8 Knowledge Base › User Manual › ${art.category || art.app_key || 'Guide'}`,
           title: art.title,
@@ -449,7 +489,7 @@ const Docs = () => {
 
             <button
               type="button"
-              onClick={handlePreviewManualPdf}
+              onClick={() => handlePreviewManualPdf(null)}
               disabled={pdfBusy}
               className="rounded-full ring-1 coding-border coding-text-strong bg-transparent hover:bg-[var(--coding-hover)] px-3 py-1 text-xs font-semibold"
             >
@@ -458,7 +498,7 @@ const Docs = () => {
 
             <button
               type="button"
-              onClick={handleDownloadManualPdf}
+              onClick={() => handleDownloadManualPdf(null)}
               disabled={pdfBusy}
               className="rounded-full bg-[var(--brand-primary)] text-white hover:opacity-90 px-3 py-1 text-xs font-semibold"
             >
@@ -623,15 +663,17 @@ const Docs = () => {
                       <>
                         <button
                           type="button"
-                          onClick={handlePreviewManualPdf}
-                          className="rounded-md ring-1 coding-border coding-text-strong px-2 py-0.5 font-semibold hover:bg-[var(--coding-hover)]"
+                          onClick={() => handlePreviewManualPdf({ articleId: item.articleId, title: item.title })}
+                          disabled={pdfBusy}
+                          className="rounded-md ring-1 coding-border coding-text-strong px-2 py-0.5 font-semibold hover:bg-[var(--coding-hover)] disabled:opacity-50"
                         >
                           Preview PDF
                         </button>
                         <button
                           type="button"
-                          onClick={handleDownloadManualPdf}
-                          className="rounded-md bg-[var(--brand-primary)] text-white px-2 py-0.5 font-semibold hover:opacity-90"
+                          onClick={() => handleDownloadManualPdf({ articleId: item.articleId, title: item.title })}
+                          disabled={pdfBusy}
+                          className="rounded-md bg-[var(--brand-primary)] text-white px-2 py-0.5 font-semibold hover:opacity-90 disabled:opacity-50"
                         >
                           Download PDF
                         </button>
@@ -673,26 +715,33 @@ const Docs = () => {
           </p>
         )}
       </div>
-      {pdfPreviewUrl && (
+      {pdfPreviewState?.url && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4">
           <div className="coding-surface rounded-2xl shadow-2xl max-w-5xl w-full p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold coding-text-strong">
-                Arc-8 Enterprise User Manual (v2.0) — PDF Preview
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold coding-text-strong truncate">
+                {pdfPreviewState.title} — PDF Preview
               </h3>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={handleDownloadManualPdf}
-                  className="rounded-md bg-[var(--brand-primary)] text-white px-3 py-1 text-xs font-semibold hover:opacity-90"
+                  onClick={() =>
+                    handleDownloadManualPdf(
+                      pdfPreviewState.articleId != null
+                        ? { articleId: pdfPreviewState.articleId, title: pdfPreviewState.title }
+                        : null
+                    )
+                  }
+                  disabled={pdfBusy}
+                  className="rounded-md bg-[var(--brand-primary)] text-white px-3 py-1 text-xs font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   Download PDF
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    URL.revokeObjectURL(pdfPreviewUrl);
-                    setPdfPreviewUrl(null);
+                    URL.revokeObjectURL(pdfPreviewState.url);
+                    setPdfPreviewState(null);
                   }}
                   className="rounded-md ring-1 coding-border coding-text-strong px-2.5 py-1 text-xs font-semibold"
                 >
@@ -701,8 +750,8 @@ const Docs = () => {
               </div>
             </div>
             <iframe
-              src={pdfPreviewUrl}
-              title="Arc-8 User Manual PDF Preview"
+              src={pdfPreviewState.url}
+              title={pdfPreviewState.title || 'Arc-8 User Manual PDF Preview'}
               className="w-full h-[75vh] rounded-lg border coding-border bg-white"
             />
           </div>

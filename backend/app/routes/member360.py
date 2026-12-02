@@ -612,6 +612,7 @@ async def list_tasks(
     member_id: Optional[int] = Query(default=None),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     priority: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     tenant: TenantContext = Depends(get_tenant_context),
@@ -626,13 +627,14 @@ async def list_tasks(
         member_id=member_id,
         status=status_filter,
         priority=priority,
+        search=search,
     )
     await record_audit_event(
         control_session,
         tenant_id=tenant.id,
         actor=current_user.email,
         event_type="member360.tasks.list",
-        payload={"count": len(items), "total": total, "filters": {"member_id": member_id, "status": status_filter, "priority": priority}},
+        payload={"count": len(items), "total": total, "filters": {"member_id": member_id, "status": status_filter, "priority": priority, "search": search}},
     )
     await session.commit()
     await control_session.commit()

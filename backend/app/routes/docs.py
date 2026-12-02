@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import re
-from pathlib import Path
+from datetime import datetime, timezone
+from html import escape as html_escape
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -635,45 +637,404 @@ async def list_articles(
     )
 
 
+def _slugify_filename(text: str, max_len: int = 56) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", (text or "").strip()).strip("_")
+    if not cleaned:
+        return "Arc-8_User_Manual_v2"
+    return cleaned[:max_len].rstrip("_")
+
+
+def _inline_md_to_rl_xml(text: str) -> str:
+    """Escape XML special chars and convert basic markdown (**bold**, `code`) to ReportLab Paragraph XML."""
+    s = html_escape(str(text or ""), quote=False)
+    s = re.sub(r"`([^`]+)`", r'<font face="Courier" size="9" color="#0369a1">\1</font>', s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", s)
+    return s
+
+
+def _build_pure_python_text_pdf(title: str, subtitle: str, articles: list[DocsArticle]) -> bytes:
+    """Zero-dependency pure-Python multi-page PDF fallback with real readable Helvetica text."""
+    import textwrap
+
+    def _pdf_escape(s: str) -> str:
+        ascii_text = (
+            s.replace("\u2014", "--")
+            .replace("\u2013", "-")
+            .replace("\u2019", "'")
+            .replace("\u2018", "'")
+            .replace("\u201c", '"')
+            .replace("\u201d", '"')
+            .replace("\u2022", "*")
+            .replace("\u00b7", "|")
+            .encode("latin-1", "replace")
+            .decode("latin-1")
+        )
+        return ascii_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    lines: list[tuple[str, int]] = [(title, 15), (subtitle, 10), ("", 10)]
+    for art in articles:
+        lines.append((art.title, 13))
+        if art.summary:
+            for w in textwrap.wrap(art.summary, width=88):
+                lines.append((w, 10))
+        lines.append(("", 8))
+        for raw_line in (art.content or "").splitlines():
+            clean = raw_line.strip().replace("**", "").replace("`", "")
+            if not clean:
+                lines.append(("", 6))
+            elif clean.startswith("### "):
+                lines.append((clean[4:], 11))
+            else:
+                for w in textwrap.wrap(clean, width=90):
+                    lines.append((w, 10))
+        lines.append(("", 12))
+
+    pages: list[list[tuple[str, int]]] = []
+    current: list[tuple[str, int]] = []
+    y_cursor = 740
+    for txt, fsize in lines:
+        step = fsize + 4
+        if y_cursor - step < 56:
+            pages.append(current)
+            current = []
+            y_cursor = 740
+        current.append((txt, fsize))
+        y_cursor -= step
+    if current or not pages:
+        pages.append(current)
+
+    objects: list[bytes] = []
+    # 1: Catalog, 2: Pages, 3: Font
+    objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    page_obj_ids = [4 + i * 2 for i in range(len(pages))]
+    kids_str = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
+    objects.append(f"<< /Type /Pages /Kids [{kids_str}] /Count {len(pages)} >>".encode("ascii"))
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+
+    for idx, page_lines in enumerate(pages):
+        page_id = 4 + idx * 2
+        content_id = page_id + 1
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>".encode("ascii")
+        )
+        cmds = ["BT"]
+        y = 750
+        for txt, fsize in page_lines:
+            if txt:
+                cmds.append(f"/F1 {fsize} Tf 1 0 0 1 48 {y} Tm ({_pdf_escape(txt)}) Tj")
+            y -= fsize + 4
+        cmds.append(f"/F1 8 Tf 1 0 0 1 48 32 Tm (Arc-8 Enterprise Health OS - Page {idx + 1} of {len(pages)}) Tj")
+        cmds.append("ET")
+        stream = "\n".join(cmds).encode("latin-1", "replace")
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode("ascii") + stream + b"\nendstream")
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for obj_num, obj_body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{obj_num} 0 obj\n".encode("ascii"))
+        out.extend(obj_body)
+        out.extend(b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(out)
+
+
+def _render_manual_pdf_bytes(
+    articles: list[DocsArticle],
+    *,
+    doc_title: str,
+    subtitle: str,
+    role_label: str,
+    is_single_chapter: bool = False,
+) -> bytes:
+    """Render a multi-page, styled Arc-8 User Manual or single-chapter PDF via ReportLab."""
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.lib.units import inch
+        from reportlab.platypus import HRFlowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    except Exception:
+        return _build_pure_python_text_pdf(doc_title, subtitle, articles)
+
+    buf = io.BytesIO()
+    generated_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    brand_navy = colors.HexColor("#0f172a")
+    brand_sky = colors.HexColor("#0284c7")
+    slate_text = colors.HexColor("#334155")
+    slate_muted = colors.HexColor("#64748b")
+    bg_tint = colors.HexColor("#f1f5f9")
+    border_col = colors.HexColor("#cbd5e1")
+
+    def _draw_header_footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFont("Helvetica-Bold", 8)
+        canvas.setFillColor(brand_sky)
+        canvas.drawString(0.75 * inch, letter[1] - 0.45 * inch, "ARC-8 ENTERPRISE HEALTH OS")
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(slate_muted)
+        canvas.drawRightString(letter[0] - 0.75 * inch, letter[1] - 0.45 * inch, f"Role Scope: {role_label}")
+        canvas.setStrokeColor(border_col)
+        canvas.setLineWidth(0.5)
+        canvas.line(0.75 * inch, letter[1] - 0.52 * inch, letter[0] - 0.75 * inch, letter[1] - 0.52 * inch)
+
+        canvas.line(0.75 * inch, 0.58 * inch, letter[0] - 0.75 * inch, 0.58 * inch)
+        canvas.drawString(0.75 * inch, 0.42 * inch, "HIPAA-Compliant Documentation  |  Confidential Internal Guide")
+        canvas.drawRightString(letter[0] - 0.75 * inch, 0.42 * inch, f"Page {doc.page}")
+        canvas.restoreState()
+
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=letter,
+        leftMargin=0.75 * inch,
+        rightMargin=0.75 * inch,
+        topMargin=0.75 * inch,
+        bottomMargin=0.75 * inch,
+        title=doc_title,
+        author="Arc-8 Enterprise Health OS",
+    )
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "Arc8Title",
+        parent=styles["Title"],
+        fontName="Helvetica-Bold",
+        fontSize=20,
+        leading=24,
+        textColor=brand_navy,
+        alignment=0,
+        spaceAfter=6,
+    )
+    subtitle_style = ParagraphStyle(
+        "Arc8Subtitle",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=10.5,
+        leading=14,
+        textColor=slate_muted,
+        spaceAfter=14,
+    )
+    chapter_h1 = ParagraphStyle(
+        "Arc8ChapterH1",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=14,
+        leading=18,
+        textColor=brand_sky,
+        spaceBefore=10,
+        spaceAfter=6,
+    )
+    section_h2 = ParagraphStyle(
+        "Arc8SectionH2",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=11,
+        leading=15,
+        textColor=brand_navy,
+        spaceBefore=10,
+        spaceAfter=4,
+    )
+    summary_style = ParagraphStyle(
+        "Arc8Summary",
+        parent=styles["Normal"],
+        fontName="Helvetica-Oblique",
+        fontSize=9.5,
+        leading=13.5,
+        textColor=slate_text,
+        backColor=bg_tint,
+        borderPadding=6,
+        spaceAfter=8,
+    )
+    body_style = ParagraphStyle(
+        "Arc8Body",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9.5,
+        leading=14,
+        textColor=slate_text,
+        spaceAfter=5,
+    )
+    bullet_style = ParagraphStyle(
+        "Arc8Bullet",
+        parent=body_style,
+        leftIndent=16,
+        firstLineIndent=-10,
+        spaceAfter=4,
+    )
+    toc_style = ParagraphStyle(
+        "Arc8Toc",
+        parent=body_style,
+        leftIndent=10,
+        spaceAfter=3,
+    )
+
+    story = [
+        Paragraph(_inline_md_to_rl_xml(doc_title), title_style),
+        Paragraph(_inline_md_to_rl_xml(subtitle), subtitle_style),
+    ]
+
+    meta_rows = [
+        ["Document Scope", "Single Chapter Guide" if is_single_chapter else f"Full User Manual ({len(articles)} Chapters)"],
+        ["HIPAA Role Scope", role_label],
+        ["Generated", generated_str],
+    ]
+    meta_table = Table(meta_rows, colWidths=[1.6 * inch, 5.4 * inch])
+    meta_table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (0, -1), bg_tint),
+                ("TEXTCOLOR", (0, 0), (0, -1), brand_navy),
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (1, 0), (1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("TEXTCOLOR", (1, 0), (1, -1), slate_text),
+                ("GRID", (0, 0), (-1, -1), 0.5, border_col),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ]
+        )
+    )
+    story.append(meta_table)
+    story.append(Spacer(1, 14))
+
+    if not is_single_chapter and len(articles) > 1:
+        story.append(Paragraph("Table of Contents", section_h2))
+        for art in articles:
+            cat = f" — {art.category}" if art.category else ""
+            story.append(Paragraph(f"&bull; {_inline_md_to_rl_xml(art.title)}{_inline_md_to_rl_xml(cat)}", toc_style))
+        story.append(Spacer(1, 8))
+        story.append(HRFlowable(width="100%", thickness=0.75, color=border_col))
+        story.append(Spacer(1, 8))
+
+    for idx, art in enumerate(articles):
+        if idx > 0:
+            story.append(PageBreak())
+        story.append(Paragraph(_inline_md_to_rl_xml(art.title), chapter_h1))
+        meta_line = f"Category: {art.category or art.app_key or 'General'}  |  {art.hipaa_classification or 'HIPAA Scoped'}"
+        story.append(Paragraph(_inline_md_to_rl_xml(meta_line), subtitle_style))
+        if art.summary:
+            story.append(Paragraph(_inline_md_to_rl_xml(art.summary), summary_style))
+
+        for raw_line in (art.content or "").splitlines():
+            stripped = raw_line.strip()
+            if not stripped:
+                story.append(Spacer(1, 4))
+                continue
+            if stripped.startswith("### "):
+                story.append(Paragraph(_inline_md_to_rl_xml(stripped[4:]), section_h2))
+            elif stripped.startswith("## "):
+                story.append(Paragraph(_inline_md_to_rl_xml(stripped[3:]), section_h2))
+            elif stripped.startswith("- "):
+                story.append(Paragraph(f"&bull; {_inline_md_to_rl_xml(stripped[2:])}", bullet_style))
+            elif re.match(r"^\d+\.\s+", stripped):
+                story.append(Paragraph(_inline_md_to_rl_xml(stripped), bullet_style))
+            else:
+                story.append(Paragraph(_inline_md_to_rl_xml(stripped), body_style))
+
+    doc.build(story, onFirstPage=_draw_header_footer, onLaterPages=_draw_header_footer)
+    return buf.getvalue()
+
+
 @router.get("/manual.pdf")
 async def download_user_manual_pdf(
+    article_id: Optional[int] = Query(default=None, description="Optional chapter article ID for a chapter-specific PDF"),
+    role: Optional[str] = Query(default=None, description="Optional HIPAA role scope"),
+    inline: bool = Query(default=False, description="Render inline for browser preview instead of attachment download"),
     tenant: TenantContext = Depends(get_tenant_context),
     session: AsyncSession = Depends(get_control_session),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    """G-14: Serve the existing PDF manual from docs/ and record an immutable HIPAA download audit event."""
+    """G-14 & A8S-210: Generate a real multi-page full manual PDF or chapter-specific PDF and record HIPAA audit."""
+    await _ensure_default_manual_articles(session, tenant.id)
+
+    caller_role = _normalize_user_role(current_user.role, current_user.email)
+    if role and caller_role in _PRIVILEGED_DOCS_ROLES:
+        requested_role = role.strip().lower()
+        effective_role = caller_role if requested_role == "all" else _normalize_user_role(requested_role)
+        filter_by_specific_role = requested_role != "all"
+    else:
+        effective_role = caller_role
+        filter_by_specific_role = True
+
+    stmt = (
+        select(DocsArticleModel)
+        .where(
+            DocsArticleModel.tenant_id == tenant.id,
+            DocsArticleModel.status == "published",
+        )
+        .order_by(DocsArticleModel.title.asc(), DocsArticleModel.updated_at.desc())
+    )
+    rows = list((await session.scalars(stmt)).all())
+    all_articles = [_to_article(row) for row in rows]
+
+    permitted_articles: list[DocsArticle] = []
+    for art in all_articles:
+        if filter_by_specific_role:
+            if role and caller_role in _PRIVILEGED_DOCS_ROLES:
+                if effective_role not in art.allowed_roles:
+                    continue
+            elif not _article_permitted_for_role(art, effective_role):
+                continue
+        permitted_articles.append(art)
+
+    if article_id is not None:
+        target = next((a for a in permitted_articles if a.id == article_id), None)
+        if target is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Requested manual chapter was not found or is not permitted for your role.",
+            )
+        selected_articles = [target]
+        doc_title = target.title
+        subtitle = target.summary or "Arc-8 Enterprise Health OS — Chapter Reference Guide"
+        filename = f"Arc-8_{_slugify_filename(target.title)}.pdf"
+        is_single = True
+    else:
+        selected_articles = permitted_articles or all_articles[:1]
+        doc_title = "Arc-8 Enterprise Health OS — User Manual (v2.0)"
+        subtitle = "HIPAA-Compliant Role-Scoped Clinical Operations, Value-Based Care & Governance Manual"
+        filename = "Arc-8_User_Manual_v2.pdf"
+        is_single = False
+
     await record_audit_event(
         session,
         tenant_id=tenant.id,
         actor=current_user.email,
         event_type="docs.manual.download_pdf",
-        payload={"role": _normalize_user_role(current_user.role, current_user.email)},
+        payload={
+            "role": effective_role,
+            "article_id": str(article_id) if article_id is not None else "full_manual",
+            "filename": filename,
+        },
     )
     await session.commit()
 
-    repo_root = Path(__file__).resolve().parents[3]
-    pdf_candidates = [
-        repo_root / "docs" / "functional-req-doc-v2-17-11-2026.pdf",
-    ]
-    for candidate in pdf_candidates:
-        if candidate.is_file():
-            return Response(
-                content=candidate.read_bytes(),
-                media_type="application/pdf",
-                headers={
-                    "Content-Disposition": 'attachment; filename="Arc-8_User_Manual_v2.pdf"',
-                },
-            )
-    fallback_pdf = (
-        b"%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n"
-        b"2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n"
-        b"3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>endobj\n"
-        b"trailer<< /Root 1 0 R >>\n%%EOF\n"
+    role_display = "All Roles (Admin View)" if not filter_by_specific_role else effective_role.replace("_", " ").title()
+    pdf_bytes = _render_manual_pdf_bytes(
+        selected_articles,
+        doc_title=doc_title,
+        subtitle=subtitle,
+        role_label=role_display,
+        is_single_chapter=is_single,
     )
+    disposition = "inline" if inline else "attachment"
     return Response(
-        content=fallback_pdf,
+        content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": 'attachment; filename="Arc-8_User_Manual_v2.pdf"'},
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
     )
 
 

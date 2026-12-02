@@ -812,7 +812,7 @@ export const performUnifiedSiteSearch = async ({
     if (canSearchProviders) {
       requests.push(
         fetch(
-          `${apiBase}/api/coding/providers?search=${encodeURIComponent(term)}&limit=${limitPerGroup}`,
+          `${apiBase}/api/coding/providers?search=${encodeURIComponent(term)}&page=1&page_size=${limitPerGroup}`,
           { headers }
         )
           .then((r) => (r.ok ? r.json() : null))
@@ -834,13 +834,16 @@ export const performUnifiedSiteSearch = async ({
 
     if (canSearchTasks) {
       requests.push(
-        fetch(`${apiBase}/api/member360/tasks?limit=30`, { headers })
+        fetch(
+          `${apiBase}/api/member360/tasks?search=${encodeURIComponent(term)}&limit=500`,
+          { headers }
+        )
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             const allTasks = data?.items || [];
             tasks = allTasks
               .filter((t) =>
-                `${t.title || ''} ${t.description || ''} ${t.member_name || ''} ${t.status || ''}`
+                `${t.title || ''} ${t.description || ''} ${t.member_name || ''} ${t.member_key || ''} ${t.assigned_queue || ''} ${t.assigned_user || ''} ${t.auto_generated_reason || ''} ${t.recommended_next_action || ''} ${t.status || ''}`
                   .toLowerCase()
                   .includes(termLower)
               )

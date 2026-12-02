@@ -411,11 +411,11 @@ const CommandPalette = ({ onThemeToggle }) => {
         } catch (_) {}
       }
 
-      // 2. Search Providers if user has Provider Directory access
+      // 2. Search Providers if user has Provider Directory access (A8S-212: use /api/coding/providers)
       if (can('menu:provider_directory')) {
         try {
           const res = await fetch(
-            `${apiBase}/api/providers?q=${encodeURIComponent(term)}&limit=5`,
+            `${apiBase}/api/coding/providers?search=${encodeURIComponent(term)}&page=1&page_size=5`,
             { headers }
           );
           if (res.ok) {
@@ -423,11 +423,12 @@ const CommandPalette = ({ onThemeToggle }) => {
             const list = Array.isArray(data) ? data : data.items || data.providers || [];
             list.slice(0, 5).forEach((p) => {
               const pName = p.name || `${p.first_name || ''} ${p.last_name || ''}`.trim() || `Provider #${p.id}`;
+              const npiTag = p.npi ? ` (NPI ${p.npi})` : '';
               dynamicResults.push({
                 id: `search-provider-${p.id || p.npi || pName}`,
-                label: `Provider: ${pName}${p.specialty ? ` · ${p.specialty}` : ''}`,
+                label: `Provider: ${pName}${p.specialty ? ` · ${p.specialty}` : ''}${npiTag}`,
                 category: 'Providers',
-                keywords: `${pName} ${p.specialty || ''} ${p.npi || ''} provider doctor`,
+                keywords: `${pName} ${p.specialty || ''} ${p.npi || ''} provider doctor directory`,
                 action: () => navigate(p.id ? `${ROUTES.PROVIDERS.LANDING}/${p.id}` : ROUTES.PROVIDERS.LANDING),
               });
             });

@@ -2032,6 +2032,7 @@ async def list_tasks(
     member_id: Optional[int] = None,
     status: Optional[str] = None,
     priority: Optional[str] = None,
+    search: Optional[str] = None,
 ) -> tuple[list[dict], int]:
     stmt = select(Member360Task, Member360Member).join(
         Member360Member, Member360Task.member_id == Member360Member.id
@@ -2042,6 +2043,26 @@ async def list_tasks(
         stmt = stmt.where(Member360Task.status == status)
     if priority:
         stmt = stmt.where(Member360Task.priority == priority)
+    if search and search.strip():
+        like = f"%{search.strip().lower()}%"
+        full_name_expr = func.lower(
+            func.coalesce(Member360Member.first_name, "")
+            + " "
+            + func.coalesce(Member360Member.last_name, "")
+        )
+        stmt = stmt.where(
+            or_(
+                func.lower(func.coalesce(Member360Task.title, "")).like(like),
+                func.lower(func.coalesce(Member360Task.description, "")).like(like),
+                func.lower(func.coalesce(Member360Task.assigned_queue, "")).like(like),
+                func.lower(func.coalesce(Member360Task.assigned_user, "")).like(like),
+                func.lower(func.coalesce(Member360Task.recommended_next_action, "")).like(like),
+                func.lower(func.coalesce(Member360Task.auto_generated_reason, "")).like(like),
+                func.lower(func.coalesce(Member360Task.sbar_situation, "")).like(like),
+                func.lower(func.coalesce(Member360Member.member_key, "")).like(like),
+                full_name_expr.like(like),
+            )
+        )
 
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     stmt = stmt.order_by(Member360Task.due_date.asc().nullslast(), Member360Task.id.desc())
