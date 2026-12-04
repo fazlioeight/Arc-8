@@ -29,7 +29,13 @@ const Field = ({ id, label, type = "text", value, onChange, placeholder, require
 );
 
 const getPostLoginRedirect = (data, fromPath) => {
-  if (fromPath && typeof fromPath === "string" && fromPath.startsWith("/") && !fromPath.startsWith("/login")) {
+  if (
+    fromPath &&
+    typeof fromPath === "string" &&
+    fromPath.startsWith("/") &&
+    fromPath !== "/" &&
+    !fromPath.startsWith("/login")
+  ) {
     return fromPath;
   }
   const role = data?.role;
@@ -211,7 +217,7 @@ const Login = () => {
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-900 dark:text-slate-100">
       {/* Top enterprise navigation header */}
       <header className="flex h-16 items-center justify-between border-b border-slate-200 bg-white/90 dark:border-slate-800 dark:bg-slate-950/80 px-6 backdrop-blur-md">
-        <NavLink to="/" className="group flex items-center gap-3">
+        <NavLink to={ROUTES.PORTAL.LANDING} className="group flex items-center gap-3">
           <img
             src="/images/arc8-logo.png"
             alt="Arc-8 logo"
@@ -240,12 +246,6 @@ const Login = () => {
             HIPAA & SOC-2 Type II Certified
           </span>
           <ThemeToggleButton />
-          <NavLink
-            to="/"
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 shadow-xs transition hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
-          >
-            ← Back to Overview
-          </NavLink>
         </div>
       </header>
 

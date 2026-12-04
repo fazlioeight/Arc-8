@@ -118,7 +118,6 @@ const Shell = ({ themePreference, setThemePreference }) => {
   const { isAuthenticated } = useContext(AuthContext) || {};
   const location = useLocation();
   const isPublicRoute =
-    location.pathname === "/" ||
     location.pathname === "/login" ||
     location.pathname === "/pricing" ||
     location.pathname.startsWith("/about") ||
@@ -131,7 +130,11 @@ const Shell = ({ themePreference, setThemePreference }) => {
     return (
       <Navigate
         to="/login"
-        state={{ from: `${location.pathname}${location.search}${location.hash}` }}
+        state={
+          location.pathname === "/"
+            ? undefined
+            : { from: `${location.pathname}${location.search}${location.hash}` }
+        }
         replace
       />
     );
@@ -167,7 +170,8 @@ const Shell = ({ themePreference, setThemePreference }) => {
       )}
       <Suspense fallback={<RouteFallback />}>
         <Routes>
-          <Route path="/" element={<Home />} />
+          <Route path="/" element={<Navigate to={ROUTES.PORTAL.LANDING} replace />} />
+          <Route path="/home" element={<Home />} />
           <Route path="/about" element={<About />} />
           <Route path="/products" element={<Products />} />
           <Route path="/insights" element={<Insights />} />
