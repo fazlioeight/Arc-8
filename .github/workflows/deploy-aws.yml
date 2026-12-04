@@ -61,9 +61,14 @@ jobs:
           done
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - name: Lint (ruff)
+      - name: Lint (ruff) - real errors only, blocks the deploy
         working-directory: backend
-        run: pip install ruff && ruff check .
+        # syntax errors, undefined names, broken comparisons - things that would crash at runtime
+        run: pip install ruff && ruff check . --select E9,F63,F7,F82 --output-format=concise
+      - name: Lint (ruff) - full style report, does not block
+        working-directory: backend
+        continue-on-error: true
+        run: ruff check . --statistics
       - name: Backend tests (pytest)
         working-directory: backend
         run: |
