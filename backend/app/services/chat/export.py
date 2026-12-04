@@ -36,6 +36,10 @@ from datetime import datetime, timezone
 from typing import Iterable, Optional, Sequence
 
 from . import chart_renderer
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bs4 import BeautifulSoup
 
 
 log = logging.getLogger("arc8.chat.export")
