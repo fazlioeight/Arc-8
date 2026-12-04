@@ -1,0 +1,103 @@
+# RDS / ElastiCache / S3 are the same as for ECS (see ecs/deploy-ecs.sh steps 2-6).
+# Fargate rounds pod size UP (adds 256 MiB for Kubernetes components), so requests are chosen to land on valid sizes.
+apiVersion: v1
+kind: Namespace
+metadata: { name: arc8 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: backend, namespace: arc8 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: backend } }
+  strategy: { rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } }
+  template:
+    metadata: { labels: { app: backend } }
+    spec:
+      serviceAccountName: arc8-backend
+      containers:
+        - name: backend
+          image: <ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/arc8-backend:latest
+          ports: [{ containerPort: 8000 }]
+          envFrom: [{ secretRef: { name: arc8-secrets } }]
+          env:
+            - { name: ENVIRONMENT, value: production }
+            - { name: HIPAA_MODE, value: "true" }
+            - { name: ALLOW_DUMMY_LOGIN, value: "false" }
+            - { name: PORT, value: "8000" }
+            - { name: WEB_CONCURRENCY, value: "2" }
+            - { name: RATE_LIMIT_ENABLED, value: "true" }
+            - { name: REQUIRE_ADMIN_MFA, value: "true" }
+            - { name: MEMBER360_STORAGE_BACKEND, value: s3 }
+            - { name: AWS_REGION, value: <REGION> }
+            - { name: AWS_S3_BUCKET, value: <DOCS_BUCKET> }
+            - { name: CORS_ORIGINS, value: '["https://<APP_DOMAIN>"]' }
+            - { name: ALLOWED_TENANT_HOSTS, value: '{"<APP_DOMAIN>":"prominencehealth"}' }
+            - { name: AUDIT_LOG_PATH, value: /tmp/logs/audit.log }
+            - { name: PHI_AUDIT_LOG_PATH, value: /tmp/logs/phi_audit.log }
+            - { name: CHAT_ARTIFACT_DIR, value: /tmp/data/chat_artifacts }
+            - { name: WORKBOOK_DATA_DIR, value: /tmp/data/workbooks }
+          resources:
+            requests: { cpu: "1", memory: 4Gi }     # Fargate bills 1 vCPU / 5 GB (4Gi + 256Mi rounded up)
+            limits:   { cpu: "1", memory: 4Gi }
+          readinessProbe: { httpGet: { path: /health/live, port: 8000 }, initialDelaySeconds: 15, periodSeconds: 10 }
+          livenessProbe:  { httpGet: { path: /health/live, port: 8000 }, initialDelaySeconds: 60, periodSeconds: 30 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: backend, namespace: arc8 }       # name "backend" keeps the original nginx.conf proxy_pass working
+spec:
+  selector: { app: backend }
+  ports: [{ port: 8000, targetPort: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: frontend, namespace: arc8 }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: frontend } }
+  template:
+    metadata: { labels: { app: frontend } }
+    spec:
+      containers:
+        - name: frontend
+          image: <ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/arc8-frontend:latest
+          ports: [{ containerPort: 3000 }]
+          resources:
+            requests: { cpu: 250m, memory: 512Mi } # Fargate bills 0.25 vCPU / 1 GB (512Mi + 256Mi rounded up)
+            limits:   { cpu: 250m, memory: 512Mi }
+          readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 10 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: frontend, namespace: arc8 }
+spec:
+  selector: { app: frontend }
+  ports: [{ port: 3000, targetPort: 3000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: arc8
+  namespace: arc8
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip              # mandatory on Fargate
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: <CERT_ARN>
+    alb.ingress.kubernetes.io/healthcheck-path: /health/live
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
+spec:
+  ingressClassName: alb
+  rules:
+    - host: <APP_DOMAIN>
+      http:
+        paths:
+          - { path: /api,            pathType: Prefix, backend: { service: { name: backend,  port: { number: 8000 } } } }
+          - { path: /health,         pathType: Prefix, backend: { service: { name: backend,  port: { number: 8000 } } } }
+          - { path: /overutilization, pathType: Prefix, backend: { service: { name: backend,  port: { number: 8000 } } } }
+          # the old nginx regex ^/member/[^/]+/(costs|risk)$ needs ALB wildcards -> ImplementationSpecific
+          - { path: /member/*/costs, pathType: ImplementationSpecific, backend: { service: { name: backend,  port: { number: 8000 } } } }
+          - { path: /member/*/risk,  pathType: ImplementationSpecific, backend: { service: { name: backend,  port: { number: 8000 } } } }
+          - { path: /,               pathType: Prefix, backend: { service: { name: frontend, port: { number: 3000 } } } }

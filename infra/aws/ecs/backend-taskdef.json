@@ -1,0 +1,72 @@
+{
+  "family": "arc8-backend",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "1024",
+  "memory": "4096",
+  "runtimePlatform": { "cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX" },
+  "executionRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/arc8-task-execution-role",
+  "taskRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/arc8-task-role",
+  "volumes": [
+    {
+      "name": "arc8-data",
+      "efsVolumeConfiguration": {
+        "fileSystemId": "<EFS_ID>",
+        "transitEncryption": "ENABLED"
+      }
+    }
+  ],
+  "containerDefinitions": [
+    {
+      "name": "backend",
+      "image": "<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/arc8-backend:latest",
+      "essential": true,
+      "portMappings": [{ "containerPort": 8000, "protocol": "tcp" }],
+      "mountPoints": [{ "sourceVolume": "arc8-data", "containerPath": "/app/data" }],
+      "environment": [
+        { "name": "ENVIRONMENT", "value": "production" },
+        { "name": "HIPAA_MODE", "value": "true" },
+        { "name": "ALLOW_DUMMY_LOGIN", "value": "false" },
+        { "name": "PORT", "value": "8000" },
+        { "name": "WEB_CONCURRENCY", "value": "2" },
+        { "name": "JWT_ALGORITHM", "value": "HS256" },
+        { "name": "ACCESS_TOKEN_EXPIRES_MINUTES", "value": "15" },
+        { "name": "REFRESH_TOKEN_IDLE_MINUTES", "value": "30" },
+        { "name": "REFRESH_TOKEN_MAX_LIFETIME_MINUTES", "value": "720" },
+        { "name": "RATE_LIMIT_ENABLED", "value": "true" },
+        { "name": "REQUIRE_ADMIN_MFA", "value": "true" },
+        { "name": "MEMBER360_STORAGE_BACKEND", "value": "s3" },
+        { "name": "AWS_REGION", "value": "<REGION>" },
+        { "name": "AWS_S3_BUCKET", "value": "<DOCS_BUCKET>" },
+        { "name": "CORS_ORIGINS", "value": "[\"https://<APP_DOMAIN>\"]" },
+        { "name": "ALLOWED_TENANT_HOSTS", "value": "{\"<APP_DOMAIN>\":\"prominencehealth\"}" },
+        { "name": "AUDIT_LOG_PATH", "value": "/app/data/logs/audit.log" },
+        { "name": "PHI_AUDIT_LOG_PATH", "value": "/app/data/logs/phi_audit.log" },
+        { "name": "CHAT_ARTIFACT_DIR", "value": "/app/data/chat_artifacts" },
+        { "name": "WORKBOOK_DATA_DIR", "value": "/app/data/workbooks" },
+        { "name": "CLAUDE_MODEL", "value": "claude-sonnet-4-6" }
+      ],
+      "secrets": [
+        { "name": "SECRET_KEY", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:arc8/secret-key" },
+        { "name": "FIELD_ENCRYPTION_KEY", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:arc8/field-encryption-key" },
+        { "name": "CONTROL_DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:arc8/control-db-url" },
+        { "name": "DEFAULT_TENANT_DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:arc8/tenant-db-url" },
+        { "name": "TENANT_DATABASE_URL_TEMPLATE", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:arc8/tenant-db-url-template" },
+        { "name": "REDIS_URL", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:arc8/redis-url" },
+        { "name": "ANTHROPIC_API_KEY", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:arc8/anthropic-api-key" }
+      ],
+      "healthCheck": {
+        "command": ["CMD-SHELL", "curl -fsS http://localhost:8000/health/live || exit 1"],
+        "interval": 30, "timeout": 5, "retries": 3, "startPeriod": 60
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/arc8-backend",
+          "awslogs-region": "<REGION>",
+          "awslogs-stream-prefix": "backend"
+        }
+      }
+    }
+  ]
+}
