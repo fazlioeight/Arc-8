@@ -5,7 +5,11 @@ import { AuthContext } from '../../../context/AuthContext';
 import { LoadingState, ErrorState } from '../../../components/ehr/Primitives';
 import { PORTAL_NAV_ITEMS } from '../portal_page/portalNavItems';
 import { ROUTES } from '../../../constants/routes';
-import { fetchMember360Dashboard, updateMember360Task } from '../../../services/member360LabService';
+import {
+  fetchMember360CareJourneys,
+  fetchMember360Dashboard,
+  updateMember360Task,
+} from '../../../services/member360LabService';
 import { LabSubNav, PriorityBadge, RiskBadge } from './components';
 import KpiTile from '../../../components/ui/KpiTile';
 import { usePermissions } from '../../../hooks/usePermissions';
@@ -59,6 +63,7 @@ const Member360LabDashboard = () => {
     EMAIL_TO_COORDINATOR[(user?.email || '').toLowerCase()] || 'Hannah Abbott, CCM';
 
   const [data, setData] = useState(null);
+  const [activeJourneys, setActiveJourneys] = useState([]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [caseloadFilter, setCaseloadFilter] = useState('all');
@@ -75,10 +80,14 @@ const Member360LabDashboard = () => {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchMember360Dashboard(token, tenant)
-      .then((res) => {
+    Promise.all([
+      fetchMember360Dashboard(token, tenant),
+      fetchMember360CareJourneys(token, tenant, { status: 'active', limit: 200 }).catch(() => ({ items: [] })),
+    ])
+      .then(([dashRes, journeysRes]) => {
         if (!cancelled) {
-          setData(res);
+          setData(dashRes);
+          setActiveJourneys(Array.isArray(journeysRes?.items) ? journeysRes.items : []);
           setError(null);
         }
       })
@@ -124,6 +133,41 @@ const Member360LabDashboard = () => {
       return true;
     });
   }, [data, caseloadFilter, tierFilter]);
+
+  const activeCarePrograms = useMemo(() => {
+    const groups = new Map();
+    activeJourneys.forEach((j) => {
+      const coord = j.assigned_to || assignMemberCoordinator(j.member_id);
+      if (caseloadFilter !== 'all' && coord !== caseloadFilter) return;
+      if (tierFilter !== 'all' && (j.risk_tier || '').toLowerCase() !== tierFilter.toLowerCase()) return;
+
+      const programName = (j.template_name || j.name || 'Care Pathway').trim();
+      const entry = groups.get(programName) || {
+        name: programName,
+        memberCount: 0,
+        highCriticalCount: 0,
+        completedStages: 0,
+        totalStages: 0,
+      };
+      entry.memberCount += 1;
+      const tier = (j.risk_tier || '').toLowerCase();
+      if (tier === 'critical' || tier === 'high') {
+        entry.highCriticalCount += 1;
+      }
+      const stages = Array.isArray(j.stages) ? j.stages : [];
+      entry.totalStages += stages.length;
+      entry.completedStages += stages.filter((s) => (s.status || '').toLowerCase() === 'completed').length;
+      groups.set(programName, entry);
+    });
+
+    return Array.from(groups.values())
+      .map((g) => ({
+        ...g,
+        completionPct: g.totalStages > 0 ? Math.round((g.completedStages / g.totalStages) * 100) : 0,
+      }))
+      .sort((a, b) => b.memberCount - a.memberCount || b.highCriticalCount - a.highCriticalCount)
+      .slice(0, 5);
+  }, [activeJourneys, caseloadFilter, tierFilter]);
 
   const completeActionInline = async (actionItem) => {
     if (!actionItem?.task_id) {
@@ -298,35 +342,54 @@ const Member360LabDashboard = () => {
             <section className="coding-surface rounded-2xl shadow-sm p-5">
               <header className="flex items-center justify-between mb-3">
                 <div>
-                  <h3 className="text-sm font-semibold coding-text-strong">Top risk drivers</h3>
-                  <p className="text-xs coding-text-soft">Highest average score across population.</p>
+                  <h3 className="text-sm font-semibold coding-text-strong">Active care programs</h3>
+                  <p className="text-xs coding-text-soft">Enrolled pathways, stage completion &amp; high-risk load.</p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => navigate(ROUTES.MEMBER360_LAB.RISK_STRATIFICATION)}
+                  onClick={() => navigate(ROUTES.MEMBER360_LAB.CARE_JOURNEYS)}
                   className="text-xs font-medium text-[var(--brand-primary)] hover:underline"
                 >
                   Explore →
                 </button>
               </header>
-              <ul className="space-y-2">
-                {(data.top_risk_drivers || []).map((d) => (
+              <ul className="space-y-2.5">
+                {activeCarePrograms.map((prog) => (
                   <li
-                    key={`${d.domain}-${d.driver}`}
-                    onClick={() => navigate(ROUTES.MEMBER360_LAB.RISK_STRATIFICATION)}
-                    className="coding-surface-subtle rounded-md px-3 py-2 cursor-pointer hover:ring-1 hover:ring-[var(--brand-primary)]/40 transition"
+                    key={prog.name}
+                    onClick={() => navigate(ROUTES.MEMBER360_LAB.CARE_JOURNEYS)}
+                    className="coding-surface-subtle rounded-md px-3 py-2.5 cursor-pointer hover:ring-1 hover:ring-[var(--brand-primary)]/40 transition"
                   >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold coding-text-strong">{d.domain}</span>
-                      <span className="tabular-nums coding-text-muted">
-                        Avg {d.average_score.toFixed(1)} · {d.member_count} members
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold coding-text-strong truncate">{prog.name}</span>
+                      <span className="tabular-nums coding-text-muted shrink-0">
+                        {prog.memberCount} {prog.memberCount === 1 ? 'member' : 'members'}
                       </span>
                     </div>
-                    <p className="text-sm coding-text-strong mt-0.5">{d.driver}</p>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700/80 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--brand-primary)] transition-all"
+                        style={{ width: `${prog.completionPct}%` }}
+                      />
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] coding-text-muted">
+                      <span className="tabular-nums">
+                        {prog.completionPct}% stage completion ({prog.completedStages}/{prog.totalStages})
+                      </span>
+                      <span
+                        className={`tabular-nums font-medium ${
+                          prog.highCriticalCount > 0 ? 'text-amber-500 dark:text-amber-400' : ''
+                        }`}
+                      >
+                        {prog.highCriticalCount} high/critical
+                      </span>
+                    </div>
                   </li>
                 ))}
-                {(data.top_risk_drivers || []).length === 0 && (
-                  <li className="text-xs coding-text-soft italic">No drivers computed yet.</li>
+                {activeCarePrograms.length === 0 && (
+                  <li className="text-xs coding-text-soft italic">
+                    No active care programs match the selected filter.
+                  </li>
                 )}
               </ul>
             </section>
