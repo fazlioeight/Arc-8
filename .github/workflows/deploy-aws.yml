@@ -1,9 +1,9 @@
 name: deploy-aws
 
-# Push to the dev BRANCH deploys the DEV environment. TEST, UAT and PROD are started by hand
+# Push to the development BRANCH deploys the DEV environment. TEST, UAT and PROD are started by hand
 # (Actions -> deploy-aws -> Run workflow, "Use workflow from: main"); PROD waits for the reviewers
 # set on the "prod" GitHub environment. Restrict each GitHub environment's deployment branches
-# (dev -> dev branch; test, uat, prod -> main). Environment names MUST be exactly dev, test, uat, prod.
+# (dev -> development branch; test, uat, prod -> main). Environment names MUST be exactly dev, test, uat, prod.
 #
 # Everything about an environment lives in terraform/infra/envs/<env>.tfvars and
 # terraform/app/envs/<env>.tfvars. GitHub only holds:
@@ -17,7 +17,7 @@ name: deploy-aws
 
 on:
   push:
-    branches: [dev]
+    branches: [development]
   workflow_dispatch:
     inputs:
       environment:
