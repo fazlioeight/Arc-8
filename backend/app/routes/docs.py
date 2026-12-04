@@ -645,11 +645,20 @@ def _slugify_filename(text: str, max_len: int = 56) -> str:
 
 
 def _inline_md_to_rl_xml(text: str) -> str:
-    """Escape XML special chars and convert basic markdown (**bold**, `code`) to ReportLab Paragraph XML."""
+    """Escape XML special chars and convert basic markdown (**bold**, *italic*, `code`) safely to ReportLab XML."""
     s = html_escape(str(text or ""), quote=False)
-    s = re.sub(r"`([^`]+)`", r'<font face="Courier" size="9" color="#0369a1">\1</font>', s)
+    code_tokens: list[str] = []
+
+    def _stash_code(match: re.Match) -> str:
+        idx = len(code_tokens)
+        code_tokens.append(f'<font face="Courier" size="9" color="#0369a1">{match.group(1)}</font>')
+        return f"\x00CODE{idx}\x00"
+
+    s = re.sub(r"`([^`]+)`", _stash_code, s)
     s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
-    s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", s)
+    s = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<i>\1</i>", s)
+    for idx, token_html in enumerate(code_tokens):
+        s = s.replace(f"\x00CODE{idx}\x00", token_html)
     return s
 
 
@@ -877,9 +886,15 @@ def _render_manual_pdf_bytes(
         spaceAfter=3,
     )
 
+    def _safe_para(raw_text: str, style, prefix: str = "") -> Paragraph:
+        try:
+            return Paragraph(f"{prefix}{_inline_md_to_rl_xml(raw_text)}", style)
+        except Exception:
+            return Paragraph(f"{prefix}{html_escape(str(raw_text or ''), quote=False)}", style)
+
     story = [
-        Paragraph(_inline_md_to_rl_xml(doc_title), title_style),
-        Paragraph(_inline_md_to_rl_xml(subtitle), subtitle_style),
+        _safe_para(doc_title, title_style),
+        _safe_para(subtitle, subtitle_style),
     ]
 
     meta_rows = [
@@ -911,7 +926,7 @@ def _render_manual_pdf_bytes(
         story.append(Paragraph("Table of Contents", section_h2))
         for art in articles:
             cat = f" — {art.category}" if art.category else ""
-            story.append(Paragraph(f"&bull; {_inline_md_to_rl_xml(art.title)}{_inline_md_to_rl_xml(cat)}", toc_style))
+            story.append(_safe_para(f"{art.title}{cat}", toc_style, prefix="&bull; "))
         story.append(Spacer(1, 8))
         story.append(HRFlowable(width="100%", thickness=0.75, color=border_col))
         story.append(Spacer(1, 8))
@@ -919,11 +934,11 @@ def _render_manual_pdf_bytes(
     for idx, art in enumerate(articles):
         if idx > 0:
             story.append(PageBreak())
-        story.append(Paragraph(_inline_md_to_rl_xml(art.title), chapter_h1))
+        story.append(_safe_para(art.title, chapter_h1))
         meta_line = f"Category: {art.category or art.app_key or 'General'}  |  {art.hipaa_classification or 'HIPAA Scoped'}"
-        story.append(Paragraph(_inline_md_to_rl_xml(meta_line), subtitle_style))
+        story.append(_safe_para(meta_line, subtitle_style))
         if art.summary:
-            story.append(Paragraph(_inline_md_to_rl_xml(art.summary), summary_style))
+            story.append(_safe_para(art.summary, summary_style))
 
         for raw_line in (art.content or "").splitlines():
             stripped = raw_line.strip()
@@ -931,15 +946,15 @@ def _render_manual_pdf_bytes(
                 story.append(Spacer(1, 4))
                 continue
             if stripped.startswith("### "):
-                story.append(Paragraph(_inline_md_to_rl_xml(stripped[4:]), section_h2))
+                story.append(_safe_para(stripped[4:], section_h2))
             elif stripped.startswith("## "):
-                story.append(Paragraph(_inline_md_to_rl_xml(stripped[3:]), section_h2))
+                story.append(_safe_para(stripped[3:], section_h2))
             elif stripped.startswith("- "):
-                story.append(Paragraph(f"&bull; {_inline_md_to_rl_xml(stripped[2:])}", bullet_style))
+                story.append(_safe_para(stripped[2:], bullet_style, prefix="&bull; "))
             elif re.match(r"^\d+\.\s+", stripped):
-                story.append(Paragraph(_inline_md_to_rl_xml(stripped), bullet_style))
+                story.append(_safe_para(stripped, bullet_style))
             else:
-                story.append(Paragraph(_inline_md_to_rl_xml(stripped), body_style))
+                story.append(_safe_para(stripped, body_style))
 
     doc.build(story, onFirstPage=_draw_header_footer, onLaterPages=_draw_header_footer)
     return buf.getvalue()
