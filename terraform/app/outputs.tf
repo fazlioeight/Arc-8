@@ -1,0 +1,11 @@
+output "cluster_name" { value = local.infra.cluster_name }
+output "service_image_tag" { value = var.service_image_tag }
+output "migration_image_tag" { value = var.migration_image_tag }
+output "migration_task_definition_arn" { value = aws_ecs_task_definition.migration.arn }
+output "migration_security_group_id" { value = local.infra.security_group_ids["migration"] }
+output "private_subnet_ids" { value = local.infra.private_subnet_ids }
+output "frontend_service" { value = aws_ecs_service.frontend.name }
+output "backend_service" { value = aws_ecs_service.backend.name }
+output "frontend_target_group_arn" { value = aws_lb_target_group.frontend.arn }
+output "backend_target_group_arn" { value = aws_lb_target_group.backend.arn }
+output "host_name" { value = var.host_name }

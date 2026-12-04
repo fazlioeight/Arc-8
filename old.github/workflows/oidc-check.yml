@@ -1,0 +1,43 @@
+name: oidc-check
+
+# Run once from Actions -> oidc-check -> Run workflow, to prove the
+# AltDigital deploy roles trust this repo. Prod waits for a reviewer.
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::904883674541:role/TenantAppDeployer-arc8
+          aws-region: us-east-2
+      - run: aws sts get-caller-identity
+
+  uat:
+    runs-on: ubuntu-latest
+    environment: uat
+    needs: test
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::262370457331:role/TenantAppDeployer-arc8
+          aws-region: us-east-2
+      - run: aws sts get-caller-identity
+
+  prod:
+    runs-on: ubuntu-latest
+    environment: prod
+    needs: uat
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::974992035495:role/TenantAppDeployer-arc8
+          aws-region: us-east-2
+      - run: aws sts get-caller-identity
