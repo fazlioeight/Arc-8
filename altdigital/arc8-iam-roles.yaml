@@ -1,0 +1,114 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Arc8 application IAM roles for test, uat and prod. The deploy role cannot create
+  IAM roles (developer guide 3.2), so this template is sent to AltDigital to deploy
+  in each account. In dev the same roles come from terraform/infra/iam.tf.
+  The names follow the arc8-<purpose> convention so the pipeline can attach them.
+
+Parameters:
+  Env:
+    Type: String
+    AllowedValues: [test, uat, prod]
+  StorageKeyArn:
+    Type: String
+    Description: ARN of the KMS key behind alias/platform-storage
+  SecretsKeyArn:
+    Type: String
+    Description: ARN of the KMS key behind alias/platform-secrets
+
+Resources:
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub arc8-${Env}-task-exec
+      Description: ECS agent - pull images, write logs, inject arc8 and RDS-managed secrets
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: read-arc8-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:arc8/${Env}/*
+                  - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!db-*
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Ref SecretsKeyArn
+
+  BackendTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub arc8-${Env}-backend-task
+      Description: Backend application - documents bucket, EFS, ECS Exec
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: documents-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:ListBucket]
+                Resource: !Sub arn:aws:s3:::arc8-${Env}-documents-${AWS::AccountId}
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub arn:aws:s3:::arc8-${Env}-documents-${AWS::AccountId}/*
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !Ref StorageKeyArn
+        - PolicyName: efs-client
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [elasticfilesystem:ClientMount, elasticfilesystem:ClientWrite]
+                Resource: "*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/Application": arc8 }
+        - PolicyName: ecs-exec
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
+
+  HealthCheckRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub arc8-${Env}-healthcheck
+      Description: Scheduled health-check Lambda - writes its own logs only
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+Outputs:
+  TaskExecutionRoleArn: { Value: !GetAtt TaskExecutionRole.Arn }
+  BackendTaskRoleArn: { Value: !GetAtt BackendTaskRole.Arn }
+  HealthCheckRoleArn: { Value: !GetAtt HealthCheckRole.Arn }

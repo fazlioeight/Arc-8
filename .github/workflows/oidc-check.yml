@@ -1,7 +1,8 @@
 name: oidc-check
 
 # Run once from Actions -> oidc-check -> Run workflow, to prove the
-# AltDigital deploy roles trust this repo. Prod waits for a reviewer.
+# AltDigital deploy roles trust this repo in all four accounts.
+# GitHub environments must be named exactly dev, test, uat, prod. Prod waits for a reviewer.
 on:
   workflow_dispatch:
 
@@ -10,9 +11,20 @@ permissions:
   contents: read
 
 jobs:
+  dev:
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::624606539840:role/TenantAppDeployer-arc8
+          aws-region: us-east-2
+      - run: aws sts get-caller-identity
+
   test:
     runs-on: ubuntu-latest
     environment: test
+    needs: dev
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
         with:

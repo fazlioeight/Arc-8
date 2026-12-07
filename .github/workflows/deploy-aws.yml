@@ -1,0 +1,163 @@
+name: deploy-aws
+
+# Push to the development BRANCH deploys the DEV environment. TEST, UAT and PROD are started by hand
+# (Actions -> deploy-aws -> Run workflow, "Use workflow from: main"); PROD waits for the reviewers
+# set on the "prod" GitHub environment. Restrict each GitHub environment's deployment branches
+# (dev -> development branch; test, uat, prod -> main). Environment names MUST be exactly dev, test, uat, prod.
+#
+# Everything about an environment lives in terraform/infra/envs/<env>.tfvars and
+# terraform/app/envs/<env>.tfvars. GitHub only holds:
+#   environment variable AWS_ROLE_ARN   arn:aws:iam::<account>:role/TenantAppDeployer-arc8
+#   environment variable SKIP_SMOKE     "true" in dev until dev.arc8-mvp.site points at the new services
+#   repository variable  CPU_ARCH       X86_64 (default) or ARM64
+#
+# Dev infra is applied from your laptop (scripts/tf.sh infra dev apply) because it creates the dev
+# IAM roles, which TenantAppDeployer-arc8 cannot do. The "infra" input is refused for dev.
+# Put [skip ci] in a commit message to push without deploying.
+
+on:
+  push:
+    branches: [development]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [dev, test, uat, prod]
+        default: dev
+      infra:
+        description: Also plan and apply terraform/infra (state bucket, edge, foundation, data, health check) - not for dev
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-2
+  TARGET_ENV: ${{ github.event_name == 'push' && 'dev' || inputs.environment }}
+  IMAGE_TAG: ${{ github.sha }}
+  CPU_ARCH: ${{ vars.CPU_ARCH || 'X86_64' }}
+  TF_VERSION: "1.11.4"
+
+concurrency:
+  group: deploy-${{ github.event_name == 'push' && 'dev' || inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  # ------------------------------------------------------------------ job 1: test
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ env.TF_VERSION }}", terraform_wrapper: false }
+      - name: Terraform fmt and validate
+        run: |
+          terraform fmt -check -recursive terraform
+          for d in terraform/bootstrap terraform/infra terraform/app; do
+            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
+          done
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Lint (ruff) - real errors only, blocks the deploy
+        working-directory: backend
+        # syntax errors, undefined names, broken comparisons - things that would crash at runtime
+        run: pip install ruff && ruff check . --select E9,F63,F7,F82 --output-format=concise
+      - name: Lint (ruff) - full style report, does not block
+        working-directory: backend
+        continue-on-error: true
+        run: ruff check . --statistics
+      - name: Backend tests (pytest)
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt pytest
+          pytest -q
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Frontend tests and build (jest)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test -- --ci --passWithNoTests
+          npm run build
+
+  # ------------------------------------------------------------------ infra (only when asked, never dev)
+  infra:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.infra
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Refuse dev
+        if: inputs.environment == 'dev'
+        run: |
+          echo "::error::Dev infra creates IAM roles; apply it from your laptop: scripts/tf.sh infra dev apply"
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ env.TF_VERSION }}", terraform_wrapper: false }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: chmod +x scripts/*.sh
+      - name: State bucket (once per account)
+        run: ./scripts/tf.sh bootstrap "$TARGET_ENV"
+      - name: Certificate first - add the CNAME below at GoDaddy while the next step waits (up to 60 min)
+        run: |
+          if grep -Eq '^\s*create_edge\s*=\s*false' "terraform/infra/envs/$TARGET_ENV.tfvars" ||
+             grep -Eq '^\s*certificate_arn\s*=\s*"arn:' "terraform/infra/envs/$TARGET_ENV.tfvars"; then
+            echo "No certificate requested for $TARGET_ENV"; exit 0
+          fi
+          ./scripts/tf.sh infra "$TARGET_ENV" apply -target=aws_acm_certificate.this
+          echo "DNS validation record(s) - add as CNAME at GoDaddy (name without the trailing domain):"
+          ./scripts/tf.sh infra "$TARGET_ENV" output -json certificate_validation_records
+      - name: Plan
+        run: ./scripts/tf.sh infra "$TARGET_ENV" plan -out=tfplan
+      - name: Apply
+        run: ./scripts/tf.sh infra "$TARGET_ENV" apply tfplan
+      - name: Next steps
+        run: |
+          echo "ALB DNS name (point the GoDaddy CNAME for the host at it):"
+          ./scripts/tf.sh infra "$TARGET_ENV" output -raw alb_dns_name || true
+          echo
+          echo "Put the Claude API key into arc8/$TARGET_ENV/anthropic-api-key before the first deploy (see README)."
+
+  # ------------------------------------------------------------------ job 2: build
+  build:
+    needs: [test, infra]
+    if: always() && needs.test.result == 'success' && (needs.infra.result == 'success' || needs.infra.result == 'skipped')
+    runs-on: ${{ vars.CPU_ARCH == 'ARM64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    environment: ${{ github.event_name == 'push' && 'dev' || inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: aws sts get-caller-identity
+      - name: Build, push, scan
+        run: chmod +x scripts/*.sh && ./scripts/build-push.sh
+
+  # ------------------------------------------------------------------ job 3: deploy
+  deploy:
+    needs: build
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'push' && 'dev' || inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "${{ env.TF_VERSION }}", terraform_wrapper: false }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Migrate, roll out, verify
+        env:
+          ENV: ${{ env.TARGET_ENV }}
+          # smoke test https://<host>/health/ready; off on infra runs (DNS may not point at a new ALB yet) and while SKIP_SMOKE=true
+          SMOKE: ${{ vars.SKIP_SMOKE != 'true' && !inputs.infra && 'true' || 'false' }}
+        run: chmod +x scripts/*.sh && ./scripts/ecs-deploy.sh
