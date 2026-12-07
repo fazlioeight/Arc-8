@@ -1292,12 +1292,28 @@ async def create_message(session: AsyncSession, *, member_id: int, sender: Optio
     member = await session.scalar(select(Member360Member).where(Member360Member.id == member_id))
     if not member:
         return None
+    channel = payload.get("channel") or "SMS"
+    direction = (payload.get("direction") or "outbound").lower()
+    member_full_name = f"{member.first_name or ''} {member.last_name or ''}".strip() or member.member_key
+    if direction == "inbound":
+        ch_lower = channel.lower()
+        if ch_lower == "email":
+            default_member_sender = member.email or member_full_name
+        elif ch_lower in {"sms", "phone"}:
+            default_member_sender = member.phone or member_full_name
+        else:
+            default_member_sender = member_full_name or member.email or member.phone
+        resolved_sender = payload.get("sender") or default_member_sender
+        resolved_recipient = payload.get("recipient") or sender or "Care Team"
+    else:
+        resolved_sender = payload.get("sender") or sender
+        resolved_recipient = payload.get("recipient") or member.phone or member.email or member.member_key
     message = Member360Message(
         member_id=member_id,
-        channel=payload.get("channel") or "SMS",
-        direction=payload.get("direction", "outbound"),
-        sender=payload.get("sender") or sender,
-        recipient=payload.get("recipient") or member.phone or member.email or member.member_key,
+        channel=channel,
+        direction=direction,
+        sender=resolved_sender,
+        recipient=resolved_recipient,
         body=payload.get("body", ""),
         status="queued",
     )
@@ -1378,10 +1394,51 @@ async def create_care_option(session: AsyncSession, payload: dict) -> Optional[d
     }
 
 
-async def get_overdue_tasks_count(session: AsyncSession, today: Optional[date] = None) -> int:
-    """G-06 & A8S-191: Shared SQL query for Overdue / SLA-breached Tasks across Dashboard and Clinical Tasks Queue."""
+async def _resolve_member_coordinators(session: AsyncSession) -> dict[int, str]:
+    """Resolve each member's real care coordinator matching Member360LabWorkspace priority:
+    1) first Care Journey assigned_to, 2) first Task assigned_user, 3) deterministic fallback."""
+    member_ids = list((await session.execute(select(Member360Member.id))).scalars().all())
+    coord_map: dict[int, str] = {}
+
+    journey_rows = (
+        await session.execute(
+            select(Member360CareJourney.member_id, Member360CareJourney.assigned_to)
+            .where(Member360CareJourney.assigned_to.is_not(None))
+            .order_by(Member360CareJourney.id.asc())
+        )
+    ).all()
+    for mid, raw_assignee in journey_rows:
+        if mid not in coord_map and raw_assignee and str(raw_assignee).strip():
+            coord_map[mid] = _normalize_coordinator_name(raw_assignee, mid)
+
+    task_rows = (
+        await session.execute(
+            select(Member360Task.member_id, Member360Task.assigned_user)
+            .where(Member360Task.assigned_user.is_not(None))
+            .order_by(Member360Task.id.asc())
+        )
+    ).all()
+    for mid, raw_user in task_rows:
+        if mid not in coord_map and raw_user and str(raw_user).strip():
+            coord_map[mid] = _normalize_coordinator_name(raw_user, mid)
+
+    for mid in member_ids:
+        if mid not in coord_map:
+            coord_map[mid] = _DEFAULT_CARE_COORDINATORS[(mid or 0) % len(_DEFAULT_CARE_COORDINATORS)]
+
+    return coord_map
+
+
+async def get_overdue_tasks_count(
+    session: AsyncSession,
+    today: Optional[date] = None,
+    member_ids: Optional[list[int]] = None,
+) -> int:
+    """G-06, A8S-191 & A8S-222: Shared SQL query for Overdue / SLA-breached Tasks across Dashboard and Clinical Tasks Queue."""
+    if member_ids is not None and len(member_ids) == 0:
+        return 0
     ref_day = today or date.today()
-    count = await session.scalar(
+    stmt = (
         select(func.count(Member360Task.id))
         .join(Member360Member, Member360Task.member_id == Member360Member.id)
         .where(
@@ -1395,75 +1452,143 @@ async def get_overdue_tasks_count(session: AsyncSession, today: Optional[date] =
             ),
         )
     )
+    if member_ids is not None:
+        stmt = stmt.where(Member360Task.member_id.in_(member_ids))
+    count = await session.scalar(stmt)
     return int(count or 0)
 
 
-async def get_aligned_savings_metrics(session: AsyncSession) -> tuple[float, float]:
-    """G-05: Shared SQL query aligning Dashboard Estimated Savings with Care Options Steerage Catalog."""
-    care_opt_savings = await session.scalar(
+async def get_aligned_savings_metrics(
+    session: AsyncSession,
+    member_ids: Optional[list[int]] = None,
+) -> tuple[float, float]:
+    """G-05 & A8S-225: Shared SQL query aligning Dashboard Estimated/Validated Savings with Care Options Steerage Catalog."""
+    if member_ids is not None and len(member_ids) == 0:
+        return 0.0, 0.0
+    care_opt_stmt = (
         select(func.coalesce(func.sum(Member360CareOption.potential_savings), 0))
         .join(Member360Member, Member360CareOption.member_id == Member360Member.id)
-    ) or 0
-    ledger_savings = await session.scalar(
+    )
+    ledger_stmt = (
         select(func.coalesce(func.sum(Member360Savings.estimated_savings), 0))
         .join(Member360Member, Member360Savings.member_id == Member360Member.id)
-    ) or 0
-    estimated_savings = max(float(care_opt_savings), float(ledger_savings))
-    validated_savings = await session.scalar(
+    )
+    validated_stmt = (
         select(func.coalesce(func.sum(Member360Savings.estimated_savings), 0))
         .join(Member360Member, Member360Savings.member_id == Member360Member.id)
         .where(Member360Savings.savings_validated.is_(True))
-    ) or 0
+    )
+    if member_ids is not None:
+        care_opt_stmt = care_opt_stmt.where(Member360CareOption.member_id.in_(member_ids))
+        ledger_stmt = ledger_stmt.where(Member360Savings.member_id.in_(member_ids))
+        validated_stmt = validated_stmt.where(Member360Savings.member_id.in_(member_ids))
+    care_opt_savings = await session.scalar(care_opt_stmt) or 0
+    ledger_savings = await session.scalar(ledger_stmt) or 0
+    estimated_savings = max(float(care_opt_savings), float(ledger_savings))
+    validated_savings = await session.scalar(validated_stmt) or 0
     return float(estimated_savings), float(validated_savings)
 
 
-async def build_dashboard(session: AsyncSession) -> dict:
-    total_members = await session.scalar(select(func.count(Member360Member.id))) or 0
-    high_risk = await session.scalar(
-        select(func.count(Member360Member.id)).where(
+async def build_dashboard(
+    session: AsyncSession,
+    *,
+    coordinator: Optional[str] = None,
+    risk_tier: Optional[str] = None,
+) -> dict:
+    coord_map = await _resolve_member_coordinators(session)
+    normalized_coord = (
+        _normalize_coordinator_name(coordinator)
+        if coordinator and coordinator.strip() and coordinator.strip().lower() != "all"
+        else None
+    )
+    normalized_tier = (
+        risk_tier.strip()
+        if risk_tier and risk_tier.strip() and risk_tier.strip().lower() != "all"
+        else None
+    )
+
+    scoped_member_ids: Optional[list[int]] = None
+    if normalized_coord:
+        scoped_member_ids = [
+            mid for mid, cname in coord_map.items() if cname.lower() == normalized_coord.lower()
+        ]
+
+    if scoped_member_ids is not None and len(scoped_member_ids) == 0:
+        total_members = 0
+        high_risk = 0
+        critical = 0
+        open_tasks = 0
+        overdue_tasks = 0
+        active_journeys = 0
+        estimated_savings, validated_savings = 0.0, 0.0
+    else:
+        total_stmt = select(func.count(Member360Member.id))
+        high_stmt = select(func.count(Member360Member.id)).where(
             func.lower(Member360Member.risk_tier).in_(_expand_risk_tiers(["High"]))
         )
-    ) or 0
-    critical = await session.scalar(
-        select(func.count(Member360Member.id)).where(
+        crit_stmt = select(func.count(Member360Member.id)).where(
             func.lower(Member360Member.risk_tier).in_(_expand_risk_tiers(["Critical"]))
         )
-    ) or 0
-    open_tasks = await session.scalar(
-        select(func.count(Member360Task.id))
-        .join(Member360Member, Member360Task.member_id == Member360Member.id)
-        .where(Member360Task.status.in_(["open", "in_progress", "waiting"]))
-    ) or 0
-    today = date.today()
-    overdue_tasks = await get_overdue_tasks_count(session, today)
-    active_journeys = await session.scalar(
-        select(func.count(Member360CareJourney.id)).where(Member360CareJourney.status == "active")
-    ) or 0
-    estimated_savings, validated_savings = await get_aligned_savings_metrics(session)
+        # A8S-222: Include escalated tasks in Open Tasks so overdue (past due & not completed) is always <= open
+        open_stmt = (
+            select(func.count(Member360Task.id))
+            .join(Member360Member, Member360Task.member_id == Member360Member.id)
+            .where(Member360Task.status.in_(["open", "in_progress", "waiting", "escalated"]))
+        )
+        journey_stmt = select(func.count(Member360CareJourney.id)).where(
+            Member360CareJourney.status == "active"
+        )
+        if scoped_member_ids is not None:
+            total_stmt = total_stmt.where(Member360Member.id.in_(scoped_member_ids))
+            high_stmt = high_stmt.where(Member360Member.id.in_(scoped_member_ids))
+            crit_stmt = crit_stmt.where(Member360Member.id.in_(scoped_member_ids))
+            open_stmt = open_stmt.where(Member360Task.member_id.in_(scoped_member_ids))
+            journey_stmt = journey_stmt.where(Member360CareJourney.member_id.in_(scoped_member_ids))
+
+        total_members = await session.scalar(total_stmt) or 0
+        high_risk = await session.scalar(high_stmt) or 0
+        critical = await session.scalar(crit_stmt) or 0
+        open_tasks = await session.scalar(open_stmt) or 0
+        today = date.today()
+        overdue_tasks = await get_overdue_tasks_count(session, today, member_ids=scoped_member_ids)
+        active_journeys = await session.scalar(journey_stmt) or 0
+        estimated_savings, validated_savings = await get_aligned_savings_metrics(
+            session, member_ids=scoped_member_ids
+        )
 
     metrics = [
         {"key": "total_members", "label": "Members in active workflows", "value": float(total_members), "hint": "All Member360-tracked members"},
         {"key": "high_risk", "label": "High-risk members", "value": float(high_risk), "hint": "Risk tier = High"},
         {"key": "critical_risk", "label": "Critical-risk members", "value": float(critical), "hint": "Risk tier = Critical"},
-        {"key": "open_tasks", "label": "Open tasks", "value": float(open_tasks), "hint": "Status open / in_progress / waiting"},
+        {"key": "open_tasks", "label": "Open tasks", "value": float(open_tasks), "hint": "Status open / in_progress / waiting / escalated"},
         {"key": "overdue_tasks", "label": "Overdue tasks", "value": float(overdue_tasks), "hint": "Past due date and still open"},
         {"key": "active_journeys", "label": "Active care journeys", "value": float(active_journeys), "hint": "Status = active"},
         {"key": "estimated_savings", "label": "Estimated savings", "value": float(estimated_savings), "hint": "All steerage opportunities"},
         {"key": "validated_savings", "label": "Validated savings", "value": float(validated_savings), "hint": "Confirmed via claim"},
     ]
 
-    members_stmt = (
-        select(Member360Member)
-        .where(func.lower(Member360Member.risk_tier).in_(_expand_risk_tiers(["High", "Critical"])))
-        .order_by(_sql_normalized_risk_score(Member360Member.risk_score_composite).desc().nullslast())
-        .limit(12)
-    )
-    raw_members = (await session.execute(members_stmt)).scalars().all()
-    members = deduplicate_members_by_mpi(raw_members)[:8]
-    member_ids = [m.id for m in members]
-    task_counts = await _open_task_counts(session, member_ids)
-    journey_counts = await _active_journey_counts(session, member_ids)
-    high_priority_members = [_summarize_member(m, task_counts, journey_counts) for m in members]
+    # A8S-224 & A8S-225: Query high-priority members scoped to requested risk_tier and coordinator caseload
+    target_tiers = [normalized_tier] if normalized_tier else ["High", "Critical"]
+    if scoped_member_ids is not None and len(scoped_member_ids) == 0:
+        high_priority_members = []
+    else:
+        members_stmt = (
+            select(Member360Member)
+            .where(func.lower(Member360Member.risk_tier).in_(_expand_risk_tiers(target_tiers)))
+            .order_by(_sql_normalized_risk_score(Member360Member.risk_score_composite).desc().nullslast())
+            .limit(40)
+        )
+        if scoped_member_ids is not None:
+            members_stmt = members_stmt.where(Member360Member.id.in_(scoped_member_ids))
+        raw_members = (await session.execute(members_stmt)).scalars().all()
+        members = deduplicate_members_by_mpi(raw_members)[:25]
+        member_ids = [m.id for m in members]
+        task_counts = await _open_task_counts(session, member_ids)
+        journey_counts = await _active_journey_counts(session, member_ids)
+        high_priority_members = [
+            {**_summarize_member(m, task_counts, journey_counts), "care_coordinator": coord_map.get(m.id)}
+            for m in members
+        ]
 
     # Top risk drivers (group by domain+driver)
     rows = await session.execute(
@@ -1486,67 +1611,77 @@ async def build_dashboard(session: AsyncSession) -> dict:
         for idx, (domain, driver, members, avg_score) in enumerate(rows.all())
     ]
 
-    # Recent activity: union of most recent notes, messages, tasks
+    # Recent activity: union of most recent notes, messages, tasks (scoped to coordinator caseload when selected)
     recent_activity: list[dict] = []
-    note_rows = (
-        await session.execute(
+    if scoped_member_ids is None or len(scoped_member_ids) > 0:
+        note_stmt = (
             select(Member360Note, Member360Member)
             .join(Member360Member, Member360Note.member_id == Member360Member.id)
             .order_by(Member360Note.created_at.desc())
             .limit(5)
         )
-    ).all()
-    for note, member in note_rows:
-        recent_activity.append({
-            "kind": "note",
-            "member_id": member.id,
-            "member_name": f"{member.first_name or ''} {member.last_name or ''}".strip(),
-            "summary": f"{note.channel} note: {note.body[:80]}",
-            "timestamp": _utc_dt(note.created_at),
-        })
-    msg_rows = (
-        await session.execute(
+        msg_stmt = (
             select(Member360Message, Member360Member)
             .join(Member360Member, Member360Message.member_id == Member360Member.id)
             .order_by(Member360Message.timestamp.desc())
             .limit(5)
         )
-    ).all()
-    for msg, member in msg_rows:
-        recent_activity.append({
-            "kind": "message",
-            "member_id": member.id,
-            "member_name": f"{member.first_name or ''} {member.last_name or ''}".strip(),
-            "summary": f"{msg.channel} {msg.direction}: {msg.body[:80]}",
-            "timestamp": _utc_dt(msg.timestamp),
-        })
-    recent_activity.sort(key=lambda x: x["timestamp"], reverse=True)
-    recent_activity = recent_activity[:8]
+        if scoped_member_ids is not None:
+            note_stmt = note_stmt.where(Member360Note.member_id.in_(scoped_member_ids))
+            msg_stmt = msg_stmt.where(Member360Message.member_id.in_(scoped_member_ids))
 
-    # Upcoming actions
-    upcoming_rows = (
-        await session.execute(
+        note_rows = (await session.execute(note_stmt)).all()
+        for note, member in note_rows:
+            recent_activity.append({
+                "kind": "note",
+                "member_id": member.id,
+                "member_name": f"{member.first_name or ''} {member.last_name or ''}".strip(),
+                "summary": f"{note.channel} note: {note.body[:80]}",
+                "timestamp": _utc_dt(note.created_at),
+            })
+        msg_rows = (await session.execute(msg_stmt)).all()
+        for msg, member in msg_rows:
+            recent_activity.append({
+                "kind": "message",
+                "member_id": member.id,
+                "member_name": f"{member.first_name or ''} {member.last_name or ''}".strip(),
+                "summary": f"{msg.channel} {msg.direction}: {msg.body[:80]}",
+                "timestamp": _utc_dt(msg.timestamp),
+            })
+        recent_activity.sort(key=lambda x: x["timestamp"], reverse=True)
+        recent_activity = recent_activity[:8]
+
+    # Upcoming actions (scoped to coordinator caseload & risk tier when selected)
+    upcoming_actions = []
+    if scoped_member_ids is None or len(scoped_member_ids) > 0:
+        upcoming_stmt = (
             select(Member360Task, Member360Member)
             .join(Member360Member, Member360Task.member_id == Member360Member.id)
-            .where(Member360Task.status.in_(["open", "in_progress"]))
+            .where(Member360Task.status.in_(["open", "in_progress", "waiting", "escalated"]))
             .order_by(Member360Task.due_date.asc().nullslast(), Member360Task.priority.desc())
-            .limit(8)
+            .limit(10)
         )
-    ).all()
-    upcoming_actions = [
-        {
-            "task_id": task.id,
-            "member_id": member.id,
-            "member_name": f"{member.first_name or ''} {member.last_name or ''}".strip(),
-            "risk_tier": _canonical_risk_tier(member.risk_tier),
-            "next_action": task.recommended_next_action or task.title,
-            "due_date": task.due_date,
-            "priority": task.priority,
-            "assigned_user": _CARE_COORDINATOR_DIRECTORY.get((task.assigned_user or "").lower(), task.assigned_user),
-            "assigned_queue": task.assigned_queue,
-        }
-        for task, member in upcoming_rows
-    ]
+        if scoped_member_ids is not None:
+            upcoming_stmt = upcoming_stmt.where(Member360Task.member_id.in_(scoped_member_ids))
+        if normalized_tier:
+            upcoming_stmt = upcoming_stmt.where(
+                func.lower(Member360Member.risk_tier).in_(_expand_risk_tiers([normalized_tier]))
+            )
+        upcoming_rows = (await session.execute(upcoming_stmt)).all()
+        upcoming_actions = [
+            {
+                "task_id": task.id,
+                "member_id": member.id,
+                "member_name": f"{member.first_name or ''} {member.last_name or ''}".strip(),
+                "risk_tier": _canonical_risk_tier(member.risk_tier),
+                "next_action": task.recommended_next_action or task.title,
+                "due_date": task.due_date,
+                "priority": task.priority,
+                "assigned_user": _normalize_coordinator_name(task.assigned_user, member.id),
+                "assigned_queue": task.assigned_queue,
+            }
+            for task, member in upcoming_rows
+        ]
 
     return {
         "metrics": metrics,
@@ -2234,7 +2369,19 @@ async def list_care_options_all(
     offset: int = 0,
     member_id: Optional[int] = None,
     status: Optional[str] = None,
+    validated_only: Optional[bool] = None,
 ) -> tuple[list[dict], int]:
+    validated_ids_rows = (
+        await session.execute(
+            select(Member360Savings.care_option_id)
+            .where(
+                Member360Savings.savings_validated.is_(True),
+                Member360Savings.care_option_id.is_not(None),
+            )
+        )
+    ).scalars().all()
+    validated_option_ids = {int(cid) for cid in validated_ids_rows if cid is not None}
+
     stmt = select(Member360CareOption, Member360Member).join(
         Member360Member, Member360CareOption.member_id == Member360Member.id
     )
@@ -2242,6 +2389,10 @@ async def list_care_options_all(
         stmt = stmt.where(Member360CareOption.member_id == member_id)
     if status:
         stmt = stmt.where(Member360CareOption.status == status)
+    if validated_only:
+        if not validated_option_ids:
+            return [], 0
+        stmt = stmt.where(Member360CareOption.id.in_(validated_option_ids))
 
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     stmt = stmt.order_by(Member360CareOption.created_at.desc(), Member360CareOption.id.desc())
@@ -2262,6 +2413,7 @@ async def list_care_options_all(
             "rationale": o.rationale,
             "member_facing_explanation": o.member_facing_explanation,
             "status": "accepted" if (o.status or "").lower() == "steered" else o.status,
+            "savings_validated": o.id in validated_option_ids,
             "created_at": _utc_dt(o.created_at),
             "updated_at": _utc_dt(o.updated_at),
             **_member_ref(member),

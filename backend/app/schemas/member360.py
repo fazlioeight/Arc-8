@@ -32,6 +32,7 @@ class MemberSummary(BaseModel):
     utilization_risk_score: Optional[float] = None
     cost_risk_score: Optional[float] = None
     engagement_risk_score: Optional[float] = None
+    care_coordinator: Optional[str] = None
 
 
 class MemberDetail(MemberSummary):
@@ -47,6 +48,7 @@ class MemberDetail(MemberSummary):
     utilization_risk_score: Optional[float] = None
     cost_risk_score: Optional[float] = None
     engagement_risk_score: Optional[float] = None
+    care_coordinator: Optional[str] = None
 
 
 class MemberUpdate(BaseModel):
@@ -384,6 +386,7 @@ class CareOption(BaseModel):
     rationale: Optional[str] = None
     member_facing_explanation: Optional[str] = None
     status: str
+    savings_validated: bool = False
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -732,6 +735,7 @@ class MemberImportItem(BaseModel):
     utilization_risk_score: Optional[float] = None
     cost_risk_score: Optional[float] = None
     engagement_risk_score: Optional[float] = None
+    care_coordinator: Optional[str] = None
     open_care_gaps: Optional[int] = None
     next_best_action: Optional[str] = None
 

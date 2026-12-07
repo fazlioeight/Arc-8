@@ -14,6 +14,16 @@ import SavedViewsBar from '../../../components/ui/SavedViewsBar';
 import SearchInput from '../../../components/ui/SearchInput';
 
 const RISK_TIERS = ['Critical', 'High', 'Moderate', 'Low'];
+
+const parseTiersFromParams = (params) => {
+  const rawValues = [...params.getAll('tier'), ...params.getAll('risk_tier')]
+    .flatMap((v) => String(v || '').split(','))
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  if (rawValues.length === 0) return [];
+  const matched = RISK_TIERS.filter((tier) => rawValues.includes(tier.toLowerCase()));
+  return matched;
+};
 const SORT_OPTIONS = [
   { key: 'risk', label: 'Risk score (desc)' },
   { key: 'tasks', label: 'Open tasks' },
@@ -31,13 +41,15 @@ const SAVED_VIEWS = [
 const Member360LabMembersPage = () => {
   const navigate = useNavigate();
   const { token, tenant } = useContext(AuthContext) || {};
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState(() => searchParams.get('search') || searchParams.get('q') || '');
-  const [selectedTiers, setSelectedTiers] = useState([]);
+  const [selectedTiers, setSelectedTiers] = useState(() => parseTiersFromParams(searchParams));
   const [journeyFilter, setJourneyFilter] = useState('any');
   const [taskFilter, setTaskFilter] = useState('any');
   const [sortKey, setSortKey] = useState('risk');
-  const [activeView, setActiveView] = useState('all');
+  const [activeView, setActiveView] = useState(() =>
+    parseTiersFromParams(searchParams).length > 0 ? 'custom' : 'all'
+  );
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -51,6 +63,10 @@ const Member360LabMembersPage = () => {
     setJourneyFilter(view?.journey || 'any');
     setTaskFilter(view?.task || 'any');
     setPage(1);
+    const next = new URLSearchParams(searchParams);
+    next.delete('tier');
+    next.delete('risk_tier');
+    setSearchParams(next, { replace: true });
   };
 
   const activeFilterCount =
@@ -67,6 +83,14 @@ const Member360LabMembersPage = () => {
     const q = searchParams.get('search') || searchParams.get('q');
     if (q !== null && q !== undefined && q !== search) {
       setSearch(q);
+    }
+    const urlTiers = parseTiersFromParams(searchParams);
+    if (urlTiers.length > 0) {
+      setSelectedTiers((prev) => {
+        const same = prev.length === urlTiers.length && urlTiers.every((t) => prev.includes(t));
+        return same ? prev : urlTiers;
+      });
+      setActiveView('custom');
     }
   }, [searchParams, navigate]);
 

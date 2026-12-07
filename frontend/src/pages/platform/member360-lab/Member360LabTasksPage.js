@@ -204,30 +204,38 @@ const readSavedTaskFilters = (searchParams) => {
     searchParams.has('view');
 
   if (hasUrlParams) {
+    const viewParam = searchParams.get('view');
+    const dueParam = searchParams.get('due');
     const rawStatus = searchParams.get('status');
+    const isOverduePreset = viewParam === 'overdue' || dueParam === 'overdue';
     const statuses =
       rawStatus === null
-        ? stored?.statuses ?? ['open', 'in_progress']
+        ? isOverduePreset
+          ? []
+          : viewParam === 'all'
+          ? []
+          : ['open', 'in_progress']
         : rawStatus === 'none' || rawStatus === ''
         ? []
         : rawStatus.split(',').filter(Boolean);
     const rawPriority = searchParams.get('priority');
     const priorities =
-      rawPriority === null
-        ? stored?.priorities ?? []
-        : rawPriority === 'none' || rawPriority === ''
+      rawPriority === null || rawPriority === 'none' || rawPriority === ''
         ? []
         : rawPriority.split(',').filter(Boolean);
     return {
-      search: searchParams.get('q') ?? stored?.search ?? '',
+      search: searchParams.get('q') ?? '',
       activeView:
-        searchParams.get('view') ??
-        stored?.activeView ??
-        (statuses.length === 2 && statuses.includes('open') && statuses.includes('in_progress') ? 'open' : 'all'),
+        viewParam ??
+        (isOverduePreset
+          ? 'overdue'
+          : statuses.length === 2 && statuses.includes('open') && statuses.includes('in_progress')
+          ? 'open'
+          : 'all'),
       statuses,
       priorities,
-      due: searchParams.get('due') || stored?.due || 'any',
-      sortKey: searchParams.get('sort') || stored?.sortKey || 'priority',
+      due: dueParam || (viewParam === 'overdue' ? 'overdue' : 'any'),
+      sortKey: searchParams.get('sort') || 'priority',
     };
   }
 

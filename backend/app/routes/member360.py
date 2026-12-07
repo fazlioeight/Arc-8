@@ -145,21 +145,26 @@ async def get_cache_stats(
 
 @router.get("/dashboard", response_model=DashboardResponse)
 async def get_dashboard(
+    coordinator: Optional[str] = Query(default=None),
+    risk_tier: Optional[str] = Query(default=None),
     tenant: TenantContext = Depends(get_tenant_context),
     session: AsyncSession = Depends(get_tenant_session),
     control_session: AsyncSession = Depends(get_control_session),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
-    payload = await hot_cache.get_json(tenant.key, "dashboard", "summary")
+    cache_key = f"summary_v2:{(coordinator or 'all').strip().lower()}:{(risk_tier or 'all').strip().lower()}"
+    payload = await hot_cache.get_json(tenant.key, "dashboard", cache_key)
     if payload is None:
-        payload = await member360_service.build_dashboard(session)
-        await hot_cache.set_json(tenant.key, "dashboard", "summary", payload)
+        payload = await member360_service.build_dashboard(
+            session, coordinator=coordinator, risk_tier=risk_tier
+        )
+        await hot_cache.set_json(tenant.key, "dashboard", cache_key, payload)
     await record_audit_event(
         control_session,
         tenant_id=tenant.id,
         actor=current_user.email,
         event_type="member360.dashboard.view",
-        payload={},
+        payload={"coordinator": coordinator, "risk_tier": risk_tier},
     )
     await session.commit()
     await control_session.commit()
@@ -708,6 +713,7 @@ async def list_notes(
 async def list_care_options(
     member_id: Optional[int] = Query(default=None),
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    validated_only: Optional[bool] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     tenant: TenantContext = Depends(get_tenant_context),
@@ -721,13 +727,18 @@ async def list_care_options(
         offset=offset,
         member_id=member_id,
         status=status_filter,
+        validated_only=validated_only,
     )
     await record_audit_event(
         control_session,
         tenant_id=tenant.id,
         actor=current_user.email,
         event_type="member360.care_options.list",
-        payload={"count": len(items), "total": total, "filters": {"member_id": member_id, "status": status_filter}},
+        payload={
+            "count": len(items),
+            "total": total,
+            "filters": {"member_id": member_id, "status": status_filter, "validated_only": validated_only},
+        },
     )
     await session.commit()
     await control_session.commit()

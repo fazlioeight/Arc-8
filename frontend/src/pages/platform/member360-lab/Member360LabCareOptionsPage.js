@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import PortalPageLayout from '../../../components/PortalPageLayout';
 import { AuthContext } from '../../../context/AuthContext';
 import { LoadingState, ErrorState } from '../../../components/ehr/Primitives';
@@ -34,6 +34,7 @@ const SORT_OPTIONS = [
 
 const SAVED_VIEWS = [
   { key: 'all', label: 'All options' },
+  { key: 'validated', label: 'Validated savings', validatedOnly: true },
   { key: 'recommended', label: 'Recommended', statuses: ['recommended'] },
   { key: 'accepted', label: 'Accepted', statuses: ['accepted'] },
   { key: 'in_network', label: 'In network', networks: ['In Network'] },
@@ -48,7 +49,11 @@ const STATUS_TONE = {
 
 const Member360LabCareOptionsPage = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { token, tenant } = useContext(AuthContext) || {};
+  const initialValidated = ['true', '1', 'yes'].includes(
+    (searchParams.get('validated') || '').toLowerCase()
+  );
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -57,8 +62,19 @@ const Member360LabCareOptionsPage = () => {
   const [search, setSearch] = useState('');
   const [statuses, setStatuses] = useState([]);
   const [networks, setNetworks] = useState([]);
+  const [validatedOnly, setValidatedOnly] = useState(initialValidated);
   const [sortKey, setSortKey] = useState('savings');
-  const [activeView, setActiveView] = useState('all');
+  const [activeView, setActiveView] = useState(initialValidated ? 'validated' : 'all');
+
+  useEffect(() => {
+    const paramVal = ['true', '1', 'yes'].includes(
+      (searchParams.get('validated') || '').toLowerCase()
+    );
+    if (paramVal !== validatedOnly) {
+      setValidatedOnly(paramVal);
+      if (paramVal) setActiveView('validated');
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     let cancelled = false;
@@ -81,9 +97,25 @@ const Member360LabCareOptionsPage = () => {
 
   const applySavedView = (key) => {
     const view = SAVED_VIEWS.find((v) => v.key === key);
+    const nextValidated = Boolean(view?.validatedOnly);
     setActiveView(key);
     setStatuses(view?.statuses || []);
     setNetworks(view?.networks || []);
+    setValidatedOnly(nextValidated);
+    const next = new URLSearchParams(searchParams);
+    if (nextValidated) next.set('validated', 'true');
+    else next.delete('validated');
+    setSearchParams(next, { replace: true });
+  };
+
+  const toggleValidated = () => {
+    const nextValidated = !validatedOnly;
+    setValidatedOnly(nextValidated);
+    setActiveView(nextValidated && statuses.length === 0 && networks.length === 0 ? 'validated' : 'all');
+    const next = new URLSearchParams(searchParams);
+    if (nextValidated) next.set('validated', 'true');
+    else next.delete('validated');
+    setSearchParams(next, { replace: true });
   };
 
   const toggleStatus = (k) =>
@@ -94,6 +126,7 @@ const Member360LabCareOptionsPage = () => {
   const filtered = useMemo(() => {
     return rows
       .filter((o) => {
+        if (validatedOnly && !o.savings_validated) return false;
         if (statuses.length > 0 && !statuses.includes(o.status)) return false;
         if (networks.length > 0 && !networks.includes(o.network_status)) return false;
         if (search && search.trim()) {
@@ -110,7 +143,7 @@ const Member360LabCareOptionsPage = () => {
         if (sortKey === 'cost') return (a.cost_estimate || Infinity) - (b.cost_estimate || Infinity);
         return 0;
       });
-  }, [rows, search, statuses, networks, sortKey]);
+  }, [rows, search, statuses, networks, validatedOnly, sortKey]);
 
   const totals = useMemo(() => {
     const total = rows.length;
@@ -120,7 +153,8 @@ const Member360LabCareOptionsPage = () => {
     return { total, recommended, sumSavings, accepted };
   }, [rows]);
 
-  const activeFilterCount = (statuses.length > 0 ? 1 : 0) + (networks.length > 0 ? 1 : 0);
+  const activeFilterCount =
+    (statuses.length > 0 ? 1 : 0) + (networks.length > 0 ? 1 : 0) + (validatedOnly ? 1 : 0);
 
   return (
     <PortalPageLayout
@@ -191,6 +225,17 @@ const Member360LabCareOptionsPage = () => {
               ))}
             </div>
           </FilterDropdown>
+          <button
+            type="button"
+            onClick={toggleValidated}
+            className={`inline-flex items-center gap-1.5 rounded-md ring-1 px-2.5 py-1.5 text-xs font-medium transition ${
+              validatedOnly
+                ? 'ring-emerald-500 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30'
+                : 'coding-border coding-text-strong bg-transparent hover:bg-[var(--coding-hover)]'
+            }`}
+          >
+            {validatedOnly ? '✓ Validated (Claim Confirmed)' : 'Validated only'}
+          </button>
           {activeFilterCount > 0 && (
             <button
               type="button"
@@ -264,7 +309,13 @@ const Member360LabCareOptionsPage = () => {
                   </tr>
                 ))}
                 {filtered.length === 0 && (
-                  <tr><td colSpan={8} className="px-3 py-12 text-center text-sm coding-text-soft">No care options match the current filters.</td></tr>
+                  <tr>
+                    <td colSpan={8} className="px-3 py-12 text-center text-sm coding-text-soft">
+                      {validatedOnly
+                        ? 'No validated savings yet — no care options have been confirmed via claim.'
+                        : 'No care options match the current filters.'}
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>

@@ -52,8 +52,13 @@ const patch = (token, tenant, path, payload) =>
 
 // ------------------- Public API -------------------
 
-export const fetchMember360Dashboard = (token, tenant) =>
-  get(token, tenant, '/api/member360/dashboard');
+export const fetchMember360Dashboard = (token, tenant, filters = {}) => {
+  const query = toQuery({
+    coordinator: filters.coordinator,
+    risk_tier: filters.risk_tier,
+  });
+  return get(token, tenant, `/api/member360/dashboard${query}`);
+};
 
 export const fetchMember360Members = (token, tenant, filters = {}) => {
   const query = toQuery({
@@ -221,6 +226,7 @@ const buildListParams = (filters = {}) => {
   if (filters.direction) out.direction = filters.direction;
   if (filters.document_type) out.document_type = filters.document_type;
   if (filters.domain) out.domain = filters.domain;
+  if (filters.validated_only !== undefined) out.validated_only = filters.validated_only;
   return out;
 };
 

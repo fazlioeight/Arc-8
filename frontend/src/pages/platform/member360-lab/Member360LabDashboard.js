@@ -17,9 +17,9 @@ import { usePermissions } from '../../../hooks/usePermissions';
 const currencyFmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
 
 const COORDINATORS = [
-  'Hannah Abbott, CCM',
   'Sarah Chen, RN',
   'Elena Rostova, RN',
+  'Hannah Abbott, CCM',
   'Marcus Vance, MSW',
 ];
 
@@ -80,8 +80,12 @@ const Member360LabDashboard = () => {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    const dashFilters = {
+      coordinator: caseloadFilter !== 'all' ? caseloadFilter : undefined,
+      risk_tier: tierFilter !== 'all' ? tierFilter : undefined,
+    };
     Promise.all([
-      fetchMember360Dashboard(token, tenant),
+      fetchMember360Dashboard(token, tenant, dashFilters),
       fetchMember360CareJourneys(token, tenant, { status: 'active', limit: 200 }).catch(() => ({ items: [] })),
     ])
       .then(([dashRes, journeysRes]) => {
@@ -100,7 +104,7 @@ const Member360LabDashboard = () => {
     return () => {
       cancelled = true;
     };
-  }, [token, tenant, refreshKey]);
+  }, [token, tenant, caseloadFilter, tierFilter, refreshKey]);
 
   const openMember = (id) => navigate(`${ROUTES.MEMBER360_LAB.MEMBER_WORKSPACE_ROOT}/${id}`);
 
@@ -108,31 +112,27 @@ const Member360LabDashboard = () => {
     if (key === 'total_members') navigate(ROUTES.MEMBER360_LAB.MEMBERS);
     else if (key === 'high_risk') navigate(`${ROUTES.MEMBER360_LAB.MEMBERS}?tier=High`);
     else if (key === 'critical_risk') navigate(`${ROUTES.MEMBER360_LAB.MEMBERS}?tier=Critical`);
-    else if (key === 'open_tasks') navigate(`${ROUTES.MEMBER360_LAB.TASKS}?view=open&status=open,in_progress`);
-    else if (key === 'overdue_tasks') navigate(`${ROUTES.MEMBER360_LAB.TASKS}?view=overdue&due=overdue`);
+    else if (key === 'open_tasks') navigate(`${ROUTES.MEMBER360_LAB.TASKS}?view=all&status=open,in_progress,waiting,escalated&due=any`);
+    else if (key === 'overdue_tasks') navigate(`${ROUTES.MEMBER360_LAB.TASKS}?view=overdue&status=none&due=overdue`);
     else if (key === 'active_journeys') navigate(ROUTES.MEMBER360_LAB.CARE_JOURNEYS);
-    else if (key === 'estimated_savings' || key === 'validated_savings') navigate(ROUTES.MEMBER360_LAB.CARE_OPTIONS);
+    else if (key === 'estimated_savings') navigate(ROUTES.MEMBER360_LAB.CARE_OPTIONS);
+    else if (key === 'validated_savings') navigate(`${ROUTES.MEMBER360_LAB.CARE_OPTIONS}?validated=true`);
   };
 
   const filteredHighPriorityMembers = useMemo(() => {
-    const list = data?.high_priority_members || [];
-    return list.filter((m) => {
-      const coord = assignMemberCoordinator(m.id);
-      if (caseloadFilter !== 'all' && coord !== caseloadFilter) return false;
-      if (tierFilter !== 'all' && (m.risk_tier || '').toLowerCase() !== tierFilter.toLowerCase()) return false;
-      return true;
-    });
-  }, [data, caseloadFilter, tierFilter]);
+    return data?.high_priority_members || [];
+  }, [data]);
 
   const filteredUpcomingActions = useMemo(() => {
-    const list = data?.upcoming_actions || [];
-    return list.filter((a) => {
-      const coord = a.assigned_user || assignMemberCoordinator(a.member_id);
-      if (caseloadFilter !== 'all' && coord !== caseloadFilter) return false;
-      if (tierFilter !== 'all' && (a.risk_tier || '').toLowerCase() !== tierFilter.toLowerCase()) return false;
-      return true;
-    });
-  }, [data, caseloadFilter, tierFilter]);
+    return data?.upcoming_actions || [];
+  }, [data]);
+
+  const emptyFilterDescription = useMemo(() => {
+    const parts = [];
+    if (tierFilter !== 'all') parts.push(`${tierFilter} Risk tier filter`);
+    if (caseloadFilter !== 'all') parts.push(`${caseloadFilter} caseload filter`);
+    return parts.length > 0 ? parts.join(' and ') : 'current filters';
+  }, [tierFilter, caseloadFilter]);
 
   const activeCarePrograms = useMemo(() => {
     const groups = new Map();
@@ -321,7 +321,9 @@ const Member360LabDashboard = () => {
                         <td className="px-3 py-3">
                           <RiskBadge tier={m.risk_tier} score={m.risk_score_composite} />
                         </td>
-                        <td className="px-3 py-3 text-xs coding-text-soft">{assignMemberCoordinator(m.id)}</td>
+                        <td className="px-3 py-3 text-xs coding-text-soft">
+                          {m.care_coordinator || assignMemberCoordinator(m.id)}
+                        </td>
                         <td className="px-3 py-3 text-right tabular-nums coding-text-strong">{m.open_care_gaps ?? 0}</td>
                         <td className="px-3 py-3 text-right tabular-nums coding-text-strong">{m.active_journey_count ?? 0}</td>
                         <td className="px-3 py-3 text-xs coding-text-soft">{m.next_best_action || '—'}</td>
@@ -330,7 +332,7 @@ const Member360LabDashboard = () => {
                     {filteredHighPriorityMembers.length === 0 && (
                       <tr>
                         <td colSpan={6} className="px-3 py-12 text-center text-sm coding-text-soft">
-                          No high-priority members match the selected caseload filter.
+                          No high-priority members match the selected {emptyFilterDescription}.
                         </td>
                       </tr>
                     )}
@@ -493,7 +495,7 @@ const Member360LabDashboard = () => {
                 ))}
                 {filteredUpcomingActions.length === 0 && (
                   <li className="px-5 py-12 text-center text-sm coding-text-soft">
-                    No upcoming actions match the selected caseload filter.
+                    No upcoming actions match the selected {emptyFilterDescription}.
                   </li>
                 )}
               </ul>

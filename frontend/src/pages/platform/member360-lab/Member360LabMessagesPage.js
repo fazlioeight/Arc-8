@@ -19,7 +19,23 @@ import SavedViewsBar from '../../../components/ui/SavedViewsBar';
 import SearchInput from '../../../components/ui/SearchInput';
 
 const PAGE_SIZE = 100;
+const FETCH_BATCH_SIZE = 500;
 const CHANNELS = ['SMS', 'Phone', 'Email', 'Portal', 'Chat', 'Secure Message', 'Internal'];
+
+const fetchAllCommunicationBatches = async (fetcher, token, tenant) => {
+  const first = await fetcher(token, tenant, { limit: FETCH_BATCH_SIZE, offset: 0 });
+  const items = Array.isArray(first?.items) ? [...first.items] : [];
+  const total = Number(first?.total || items.length);
+  let offset = items.length;
+  while (offset < total && items.length < 5000) {
+    const next = await fetcher(token, tenant, { limit: FETCH_BATCH_SIZE, offset });
+    const batch = Array.isArray(next?.items) ? next.items : [];
+    if (batch.length === 0) break;
+    items.push(...batch);
+    offset += batch.length;
+  }
+  return { items, total };
+};
 const DIRECTIONS = [
   { key: 'inbound', label: 'Inbound' },
   { key: 'outbound', label: 'Outbound' },
@@ -80,8 +96,8 @@ const Member360LabMessagesPage = () => {
     let cancelled = false;
     setLoading(true);
     Promise.all([
-      fetchMember360Messages(token, tenant, { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
-      fetchMember360Notes(token, tenant, { limit: PAGE_SIZE, offset: 0 }).catch(() => ({ items: [], total: 0 })),
+      fetchAllCommunicationBatches(fetchMember360Messages, token, tenant),
+      fetchAllCommunicationBatches(fetchMember360Notes, token, tenant).catch(() => ({ items: [], total: 0 })),
     ])
       .then(([msgRes, noteRes]) => {
         if (cancelled) return;
@@ -110,7 +126,7 @@ const Member360LabMessagesPage = () => {
           (a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)
         );
         setRows(combined);
-        setTotal((msgRes?.total || 0) + (noteRes?.total || 0));
+        setTotal(combined.length);
         setError(null);
       })
       .catch((err) => {
@@ -122,7 +138,11 @@ const Member360LabMessagesPage = () => {
     return () => {
       cancelled = true;
     };
-  }, [token, tenant, page, refreshKey]);
+  }, [token, tenant, refreshKey]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, channels, direction, recent]);
 
   useEffect(() => {
     if (!logModalOpen || membersRoster.length > 0 || !token || !tenant) return;
@@ -130,9 +150,6 @@ const Member360LabMessagesPage = () => {
       .then((res) => {
         const items = res?.items || [];
         setMembersRoster(items);
-        if (items.length > 0) {
-          setLogForm((prev) => ({ ...prev, member_id: prev.member_id || String(items[0].id) }));
-        }
       })
       .catch(() => {});
   }, [logModalOpen, membersRoster.length, token, tenant]);
@@ -172,6 +189,11 @@ const Member360LabMessagesPage = () => {
       })
       .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
   }, [rows, search, channels, direction, recent]);
+
+  const pagedRows = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filtered.slice(start, start + PAGE_SIZE);
+  }, [filtered, page]);
 
   const summary = useMemo(() => {
     const totalCount = rows.length;
@@ -213,7 +235,7 @@ const Member360LabMessagesPage = () => {
         setBannerMsg(`${logForm.channel} message dispatched and recorded in communication log.`);
       }
       setLogModalOpen(false);
-      setLogForm((prev) => ({ ...prev, body: '' }));
+      setLogForm((prev) => ({ ...prev, member_id: '', body: '' }));
       setRefreshKey((k) => k + 1);
     } catch (err) {
       setLogErr(err.message || String(err));
@@ -246,7 +268,11 @@ const Member360LabMessagesPage = () => {
         <LabSubNav />
         <button
           type="button"
-          onClick={() => setLogModalOpen(true)}
+          onClick={() => {
+            setLogErr(null);
+            setLogForm((prev) => ({ ...prev, member_id: '', body: '' }));
+            setLogModalOpen(true);
+          }}
           className="rounded-lg bg-[var(--brand-primary)] text-white px-3.5 py-1.5 text-xs font-semibold shadow-xs hover:opacity-90"
         >
           + Log Communication / Send Message
@@ -373,12 +399,14 @@ const Member360LabMessagesPage = () => {
         <section className="coding-surface rounded-2xl shadow-sm overflow-hidden">
           <div className="px-4 py-2.5 flex items-center justify-between text-xs coding-text-muted border-b coding-border">
             <span>
-              {filtered.length} communication record{filtered.length === 1 ? '' : 's'} shown
-              {rows.length !== filtered.length ? ` (filtered from ${rows.length} on this page)` : ''}
+              {filtered.length === 0
+                ? '0 communication records shown'
+                : `Showing ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, filtered.length)} of ${filtered.length} communication record${filtered.length === 1 ? '' : 's'}`}
+              {rows.length !== filtered.length ? ` (filtered from ${total} total)` : ''}
             </span>
           </div>
           <ul>
-            {filtered.map((m) => (
+            {pagedRows.map((m) => (
               <li
                 key={m._uid || m.id}
                 className={`border-b coding-border-subtle border-l-2 ${
@@ -424,7 +452,7 @@ const Member360LabMessagesPage = () => {
               </li>
             )}
           </ul>
-          <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} label="communications" />
+          <Pagination page={page} pageSize={PAGE_SIZE} total={filtered.length} onPageChange={setPage} label="communications" />
         </section>
       )}
 
